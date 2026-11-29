@@ -1,0 +1,105 @@
+//! Device abstraction: trait, shared types, shell quoting and adb output parsers.
+// Items are consumed by later tasks (export, trash, AdbDevice, thumbnails).
+#![allow(dead_code)]
+
+pub mod adb;
+pub mod content;
+
+pub use adb::{locate_adb, parse_devices};
+pub use content::{MEDIA_PROJECTION, parse_content_rows};
+
+use std::future::Future;
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub serial: String,
+    pub state: DeviceState,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceState {
+    Device,
+    Unauthorized,
+    Offline,
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawMedia {
+    pub id: u64,
+    pub path: String,
+    /// `relative_path` exactly as reported by MediaStore (typically with trailing slash).
+    pub rel_dir: String,
+    pub name: String,
+    pub size: u64,
+    pub taken_ms: Option<i64>,
+    pub modified_s: i64,
+    pub width: u32,
+    pub height: u32,
+    pub mime: String,
+    pub orientation: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteFileInfo {
+    pub size: u64,
+    pub mtime_s: i64,
+    pub sha256: String,
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum DeviceError {
+    #[error("adb not found")]
+    AdbNotFound,
+    #[error("device disconnected")]
+    Disconnected,
+    #[error("adb command failed: {0}")]
+    Command(String),
+    #[error("parse error: {0}")]
+    Parse(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+pub trait Device: Send + Sync {
+    fn list_media(&self) -> impl Future<Output = Result<Vec<RawMedia>, DeviceError>> + Send;
+    fn read_head(
+        &self,
+        path: &str,
+        max: usize,
+    ) -> impl Future<Output = Result<Vec<u8>, DeviceError>> + Send;
+    /// Equivalent of `adb pull -a` (preserves mtime).
+    fn pull(
+        &self,
+        path: &str,
+        local: &Path,
+    ) -> impl Future<Output = Result<(), DeviceError>> + Send;
+    fn stat_hash(
+        &self,
+        path: &str,
+    ) -> impl Future<Output = Result<RemoteFileInfo, DeviceError>> + Send;
+    fn trash(&self, id: u64) -> impl Future<Output = Result<(), DeviceError>> + Send;
+    fn is_trashed(&self, id: u64) -> impl Future<Output = Result<bool, DeviceError>> + Send;
+}
+
+/// Quote a string for the Android device shell (single quotes, `'` -> `'\''`).
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_special() {
+        assert_eq!(shell_quote("a b'c$d"), r"'a b'\''c$d'");
+    }
+
+    #[test]
+    fn quote_unicode() {
+        assert_eq!(shell_quote("Ä ö.jpg"), "'Ä ö.jpg'");
+    }
+}
