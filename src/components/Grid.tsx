@@ -143,6 +143,7 @@ const Tile = memo(function Tile({ serial, entry, size, selected, exported, onCli
           />
         )}
       </div>
+      {entry.kind === "video" && !failed && <span className="play" aria-hidden="true">▶</span>}
       <span className="tile-shade" />
       <span className="tile-check"><Check state={selected ? "on" : "off"} /></span>
       <span className="badges">

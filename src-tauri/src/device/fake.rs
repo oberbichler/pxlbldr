@@ -15,6 +15,7 @@ struct State {
     fail: HashSet<String>,
     fail_trash: HashSet<u64>,
     silent_trash: HashSet<u64>,
+    media_thumbs: HashMap<(u64, bool), Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -59,6 +60,11 @@ impl FakeDevice {
         if let Some(m) = st.items.iter_mut().find(|m| m.path == path) {
             m.size = size;
         }
+    }
+
+    /// Configure the MediaStore thumbnail returned for `(id, video)`; unset ids give `Err`.
+    pub fn set_media_thumb(&self, id: u64, video: bool, bytes: Vec<u8>) {
+        self.st().media_thumbs.insert((id, video), bytes);
     }
 
     /// `trash(id)` fails with a command error (item stays untrashed).
@@ -132,6 +138,14 @@ impl Device for FakeDevice {
             mtime_s,
             sha256: hex::encode(Sha256::digest(&bytes)),
         })
+    }
+
+    async fn media_thumbnail(&self, id: u64, video: bool) -> Result<Vec<u8>, DeviceError> {
+        self.st()
+            .media_thumbs
+            .get(&(id, video))
+            .cloned()
+            .ok_or_else(|| DeviceError::Command(format!("no media thumbnail: {id}")))
     }
 
     async fn trash(&self, id: u64) -> Result<(), DeviceError> {

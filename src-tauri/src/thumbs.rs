@@ -3,10 +3,11 @@
 //!
 //! Strategy for `ThumbService::get` (cache file `<cache>/thumbs/<serial>/<id>-<size>-<modified_s>.jpg`):
 //! 1. cache hit → bytes;
-//! 2. mime not JPEG/PNG/WebP (video, HEIC, DNG, GIF …) → `Unsupported` without any device access;
+//! 2. mime not JPEG/PNG/WebP (video, HEIC, DNG, GIF …) → MediaStore's thumbnail via
+//!    `media_thumbnail` (never a pull); failure → `Unsupported`;
 //! 3. `read_head(128 KiB)`: if that is the whole file, decode it directly; for JPEG, use the
 //!    EXIF IFD1 thumbnail if its aspect ratio matches the item's (±5 %);
-//! 4. otherwise `pull` to a temp file, decode, resize.
+//! 4. otherwise MediaStore's thumbnail if its aspect matches the item's display aspect, else `pull` to a temp file, decode, resize.
 //!
 //! Orientation: `RawMedia.orientation` holds MediaStore **degrees** (0/90/180/270), which is
 //! authoritative. EXIF orientation tags inside the file are ignored (the `image` crate does not
@@ -125,8 +126,34 @@ pub fn thumb_from_exif(head: &[u8], width: u32, height: u32, orientation: u16) -
     make_thumb(&t, orientation, MAX_EDGE).ok()
 }
 
+/// Formats we decode ourselves from the file; everything else (video, HEIC, DNG, GIF …) goes
+/// through MediaStore's thumbnail.
 fn decodable_mime(mime: &str) -> bool {
     matches!(mime, "image/jpeg" | "image/png" | "image/webp")
+}
+
+/// True if a (display-oriented) MediaStore thumbnail's aspect matches the item's display
+/// aspect (stored width/height, swapped for 90/270) within ±5 %.
+pub fn media_thumb_matches(thumb: &[u8], width: u32, height: u32, orientation: u16) -> bool {
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let Some((tw, th)) = image::ImageReader::new(Cursor::new(thumb))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+    else {
+        return false;
+    };
+    if tw == 0 || th == 0 {
+        return false;
+    }
+    let (w, h) = if matches!(orientation, 90 | 270) {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    ((tw as f64 / th as f64) / (w as f64 / h as f64) - 1.0).abs() <= ASPECT_TOLERANCE
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -461,9 +488,6 @@ impl<D: Device + 'static> ThumbService<D> {
 
     /// JPEG thumbnail bytes (≤ 320 px edge) for `item`.
     pub async fn get(&self, item: &RawMedia) -> Result<Vec<u8>, ThumbError> {
-        if !decodable_mime(&item.mime) {
-            return Err(ThumbError::Unsupported);
-        }
         let stem = Self::file_stem(item);
         let path = self.thumbs_dir.join(format!("{stem}.jpg"));
         if let Ok(b) = tokio::fs::read(&path).await {
@@ -492,6 +516,16 @@ impl<D: Device + 'static> ThumbService<D> {
 
     async fn generate(&self, item: &RawMedia) -> Result<Vec<u8>, ThumbError> {
         let o = item.orientation;
+        if !decodable_mime(&item.mime) {
+            // Video, HEIC, DNG …: MediaStore's thumbnail is already display-oriented.
+            let video = item.mime.starts_with("video/");
+            let bytes = match self.media_thumb(item.id, video).await {
+                Ok(b) => b,
+                Err(DeviceError::Command(_)) => return Err(ThumbError::Unsupported),
+                Err(e) => return Err(e.into()),
+            };
+            return self.cpu(move || make_thumb(&bytes, 0, MAX_EDGE)).await?;
+        }
         let small = item.size > 0 && item.size <= HEAD_BYTES as u64;
         if small || item.mime == "image/jpeg" {
             let head = {
@@ -503,6 +537,21 @@ impl<D: Device + 'static> ThumbService<D> {
             }
             let (w, h) = (item.width, item.height);
             if let Some(t) = self.cpu(move || thumb_from_exif(&head, w, h, o)).await? {
+                return Ok(t);
+            }
+        }
+        // Cheaper than pulling the full file: MediaStore's own thumbnail, if it shows the
+        // same picture (display-oriented, so no rotation).
+        if let Ok(bytes) = self.media_thumb(item.id, false).await {
+            let (w, h) = (item.width, item.height);
+            let t = self
+                .cpu(move || {
+                    media_thumb_matches(&bytes, w, h, o)
+                        .then(|| make_thumb(&bytes, 0, MAX_EDGE).ok())
+                        .flatten()
+                })
+                .await?;
+            if let Some(t) = t {
                 return Ok(t);
             }
         }
@@ -519,6 +568,11 @@ impl<D: Device + 'static> ThumbService<D> {
         let _ = tokio::fs::remove_file(&tmp).await;
         let data = data?;
         self.cpu(move || make_thumb(&data, o, MAX_EDGE)).await?
+    }
+
+    async fn media_thumb(&self, id: u64, video: bool) -> Result<Vec<u8>, DeviceError> {
+        let _p = self.slots.acquire().await;
+        self.dev.media_thumbnail(id, video).await
     }
 
     /// Run CPU-bound work off the async threads, bounded by the core count.

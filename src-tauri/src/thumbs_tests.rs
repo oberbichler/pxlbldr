@@ -253,6 +253,7 @@ struct Counting {
     inner: FakeDevice,
     heads: AtomicUsize,
     pulls: AtomicUsize,
+    mthumbs: AtomicUsize,
     active: AtomicUsize,
     peak: AtomicUsize,
     delay_ms: u64,
@@ -275,6 +276,9 @@ impl Counting {
     fn pulls(&self) -> usize {
         self.pulls.load(Ordering::SeqCst)
     }
+    fn mthumbs(&self) -> usize {
+        self.mthumbs.load(Ordering::SeqCst)
+    }
 }
 
 impl Device for Counting {
@@ -291,6 +295,10 @@ impl Device for Counting {
     }
     async fn stat_hash(&self, path: &str) -> Result<crate::device::RemoteFileInfo, DeviceError> {
         self.inner.stat_hash(path).await
+    }
+    async fn media_thumbnail(&self, id: u64, video: bool) -> Result<Vec<u8>, DeviceError> {
+        self.mthumbs.fetch_add(1, Ordering::SeqCst);
+        self.op(self.inner.media_thumbnail(id, video)).await
     }
     async fn trash(&self, id: u64) -> Result<(), DeviceError> {
         self.inner.trash(id).await
@@ -424,7 +432,7 @@ async fn small_files_are_read_via_head_only() {
 }
 
 #[tokio::test]
-async fn unsupported_media_never_touches_device() {
+async fn video_and_heic_use_media_thumbnail_never_pull() {
     let dev = Arc::new(Counting::default());
     let v = add(
         &dev,
@@ -453,11 +461,91 @@ async fn unsupported_media_never_touches_device() {
         3000,
         vec![0; 10],
     );
+    dev.inner.set_media_thumb(5, true, jpeg(180, 320));
+    dev.inner.set_media_thumb(6, false, jpeg(400, 300));
+    dev.inner.set_media_thumb(7, false, jpeg(400, 300));
     let (svc, _dir) = service(dev.clone());
-    for it in [v, h, d] {
-        assert!(matches!(svc.get(&it).await, Err(ThumbError::Unsupported)));
-    }
-    assert_eq!((dev.heads(), dev.pulls()), (0, 0));
+    // Orientation is ignored: MediaStore thumbs are already display-oriented.
+    let mut v = v;
+    v.orientation = 90;
+    assert_eq!(dims(&svc.get(&v).await.unwrap()), (180, 320));
+    assert_eq!(dims(&svc.get(&h).await.unwrap()), (320, 240));
+    assert_eq!(dims(&svc.get(&d).await.unwrap()), (320, 240));
+    assert_eq!((dev.heads(), dev.pulls(), dev.mthumbs()), (0, 0, 3));
+}
+
+#[tokio::test]
+async fn media_thumbnail_failure_is_unsupported_and_remembered() {
+    let dev = Arc::new(Counting::default());
+    let v = add(
+        &dev,
+        5,
+        "DCIM/Camera/v.mp4",
+        "video/mp4",
+        1920,
+        1080,
+        vec![0; 10],
+    );
+    let (svc, _dir) = service(dev.clone());
+    assert!(matches!(svc.get(&v).await, Err(ThumbError::Unsupported)));
+    assert!(matches!(svc.get(&v).await, Err(ThumbError::Unsupported)));
+    assert_eq!((dev.pulls(), dev.mthumbs()), (0, 1));
+}
+
+#[tokio::test]
+async fn jpeg_without_exif_uses_media_thumb_when_aspect_matches() {
+    let dev = Arc::new(Counting::default());
+    let it = add(
+        &dev,
+        9,
+        "x/a.jpg",
+        "image/jpeg",
+        4000,
+        3000,
+        big(jpeg(8, 6)),
+    );
+    dev.inner.set_media_thumb(9, false, jpeg(378, 284));
+    let (svc, _dir) = service(dev.clone());
+    assert_eq!(dims(&svc.get(&it).await.unwrap()), (320, 240));
+    assert_eq!((dev.pulls(), dev.mthumbs()), (0, 1));
+}
+
+#[tokio::test]
+async fn media_thumb_aspect_uses_display_orientation() {
+    let dev = Arc::new(Counting::default());
+    // Stored 4000x3000 with orientation 90 => display 3000x4000 (portrait thumb).
+    let mut it = add(
+        &dev,
+        9,
+        "x/a.jpg",
+        "image/jpeg",
+        4000,
+        3000,
+        big(jpeg(8, 6)),
+    );
+    it.orientation = 90;
+    dev.inner.set_media_thumb(9, false, jpeg(378, 504));
+    let (svc, _dir) = service(dev.clone());
+    assert_eq!(dims(&svc.get(&it).await.unwrap()), (240, 320));
+    assert_eq!(dev.pulls(), 0);
+}
+
+#[tokio::test]
+async fn jpeg_falls_back_to_pull_when_media_thumb_aspect_differs() {
+    let dev = Arc::new(Counting::default());
+    let it = add(
+        &dev,
+        9,
+        "x/a.jpg",
+        "image/jpeg",
+        4000,
+        3000,
+        big(jpeg(8, 6)),
+    );
+    dev.inner.set_media_thumb(9, false, jpeg(300, 400));
+    let (svc, _dir) = service(dev.clone());
+    assert_eq!(dims(&svc.get(&it).await.unwrap()), (8, 6));
+    assert_eq!((dev.pulls(), dev.mthumbs()), (1, 1));
 }
 
 #[tokio::test]

@@ -105,6 +105,15 @@ impl Device for AdbDevice {
         )
     }
 
+    async fn media_thumbnail(&self, id: u64, video: bool) -> Result<Vec<u8>, DeviceError> {
+        let kind = if video { "video" } else { "images" };
+        let uri = format!("content://media/external/{kind}/media/{id}/thumbnail");
+        let cmd = format!("content read --uri {}", shell_quote(&uri));
+        // `content read` exits 0 even for unknown ids (error text on stdout).
+        let (out, _) = self.run(&["exec-out", &cmd]).await?;
+        validate_media_thumb(out)
+    }
+
     /// The ONLY write the app ever issues to the phone (moves to recoverable trash).
     async fn trash(&self, id: u64) -> Result<(), DeviceError> {
         let cmd = format!("content update --uri {MEDIA_URI}/{id} --bind is_trashed:i:1");
@@ -255,6 +264,19 @@ pub(crate) fn check_content_output(out: &str, stderr: &str) -> Result<(), Device
     Ok(())
 }
 
+/// A MediaStore thumbnail is valid only if it is a JPEG (`FF D8 FF`); anything else is the
+/// provider's error text (exit code is 0), whose first line becomes the error message.
+pub(crate) fn validate_media_thumb(out: Vec<u8>) -> Result<Vec<u8>, DeviceError> {
+    if out.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Ok(out);
+    }
+    let text = String::from_utf8_lossy(&out[..out.len().min(512)]);
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty());
+    Err(DeviceError::Command(
+        first.unwrap_or("empty thumbnail output").to_string(),
+    ))
+}
+
 /// Parse output of `stat -c %s:%Y <p> && sha256sum <p>`.
 pub(crate) fn parse_stat_hash(out: &str) -> Result<RemoteFileInfo, DeviceError> {
     let err = || DeviceError::Parse(format!("cannot parse stat/sha256sum output: {out:?}"));
@@ -283,6 +305,26 @@ pub(crate) fn parse_stat_hash(out: &str) -> Result<RemoteFileInfo, DeviceError> 
 mod tests {
     use super::*;
     use crate::device::DeviceState;
+
+    #[test]
+    fn media_thumb_validation() {
+        let ok = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2];
+        assert_eq!(validate_media_thumb(ok.clone()).unwrap(), ok);
+        let e = validate_media_thumb(
+            b"Error while accessing provider:media\njava.io.FileNotFoundException\n\tat x".to_vec(),
+        );
+        assert!(
+            matches!(e, Err(DeviceError::Command(m)) if m == "Error while accessing provider:media")
+        );
+        assert!(matches!(
+            validate_media_thumb(vec![]),
+            Err(DeviceError::Command(_))
+        ));
+        assert!(matches!(
+            validate_media_thumb(vec![0xFF, 0xD8, 0x00]),
+            Err(DeviceError::Command(_))
+        ));
+    }
 
     #[test]
     fn devices() {

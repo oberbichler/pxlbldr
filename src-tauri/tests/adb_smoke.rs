@@ -100,3 +100,24 @@ async fn adb_smoke() {
         Err(pxlbldr_lib::device::DeviceError::Disconnected)
     ));
 }
+
+#[tokio::test]
+#[ignore]
+async fn media_thumbnail_smoke() {
+    let serial = std::env::var("PXLBLDR_SERIAL").expect("set PXLBLDR_SERIAL");
+    let adb = locate_adb(None).expect("adb");
+    let dev = AdbDevice::new(adb, serial);
+    let media = dev.list_media().await.expect("list_media");
+    let video = media
+        .iter()
+        .find(|m| m.mime.starts_with("video/"))
+        .expect("a video on the phone");
+    let t = dev
+        .media_thumbnail(video.id, true)
+        .await
+        .expect("media_thumbnail");
+    assert!(t.starts_with(&[0xFF, 0xD8, 0xFF]));
+    println!("video {} thumbnail: {} bytes", video.path, t.len());
+    // Unknown id => error (provider prints an exception with exit code 0).
+    assert!(dev.media_thumbnail(999_999_999, true).await.is_err());
+}

@@ -99,6 +99,13 @@ pub trait Device: Send + Sync {
         &self,
         path: &str,
     ) -> impl Future<Output = Result<RemoteFileInfo, DeviceError>> + Send;
+    /// MediaStore's own thumbnail (JPEG, display-oriented) for an image or video id.
+    /// Read-only: Android generates and caches it on first access.
+    fn media_thumbnail(
+        &self,
+        id: u64,
+        video: bool,
+    ) -> impl Future<Output = Result<Vec<u8>, DeviceError>> + Send;
     fn trash(&self, id: u64) -> impl Future<Output = Result<(), DeviceError>> + Send;
     fn is_trashed(&self, id: u64) -> impl Future<Output = Result<bool, DeviceError>> + Send;
 }
