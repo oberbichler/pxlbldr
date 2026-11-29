@@ -29,7 +29,7 @@ pub fn create_export_dir(parent: &Path, now: NaiveDateTime) -> std::io::Result<P
 }
 
 /// Splits `name` into (stem, ext-with-dot) at the last dot; a leading dot is not an extension.
-fn split_ext(name: &str) -> (&str, &str) {
+pub(crate) fn split_ext(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(i) if i > 0 => name.split_at(i),
         _ => (name, ""),

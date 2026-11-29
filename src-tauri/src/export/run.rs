@@ -1,0 +1,628 @@
+//! Verified export run: pull → verify → no-clobber rename → read-back → manifest.
+use super::plan::{PlannedFile, split_ext};
+use crate::device::{Device, DeviceError, RemoteFileInfo};
+use filetime::FileTime;
+use sha2::{Digest, Sha256};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileOutcome {
+    Verified {
+        rel_target: PathBuf,
+        sha256: String,
+        size: u64,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportReport {
+    pub export_id: String,
+    pub export_dir: PathBuf,
+    pub results: Vec<(u64, FileOutcome)>,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub current: String,
+}
+
+/// Results of exporting one file that passed all checks.
+struct Done {
+    rel_target: PathBuf,
+    sha256: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestLine<'a> {
+    item_id: u64,
+    remote_path: &'a str,
+    rel_target: &'a str,
+    sha256: &'a str,
+    size: u64,
+    mtime_s: i64,
+    verified_at: String,
+}
+
+const MANIFEST_PARTIAL: &str = "manifest.jsonl.partial";
+const MANIFEST: &str = "manifest.jsonl";
+/// How many `_N` suffixes to try when the final name already exists at rename time.
+const MAX_SUFFIX: u32 = 100;
+
+fn device_reason(e: &DeviceError) -> String {
+    match e {
+        DeviceError::Disconnected => "Verbindung zum Handy verloren".to_string(),
+        other => format!("Kopieren fehlgeschlagen: {other}"),
+    }
+}
+
+fn io_reason(e: &std::io::Error) -> String {
+    format!("Kopieren fehlgeschlagen: {e}")
+}
+
+/// Removes `p` if present; a missing file is fine.
+fn remove_quiet(p: &Path) {
+    let _ = std::fs::remove_file(p);
+}
+
+/// Streams `path` through SHA-256 (optionally fsyncing first). Returns (size, lowercase hex).
+fn hash_file(path: &Path, sync: bool) -> std::io::Result<(u64, String)> {
+    let mut f = std::fs::File::open(path)?;
+    if sync {
+        f.sync_all()?;
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut size = 0u64;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((size, hex::encode(hasher.finalize())))
+}
+
+async fn hash_file_async(path: PathBuf, sync: bool) -> std::io::Result<(u64, String)> {
+    tokio::task::spawn_blocking(move || hash_file(&path, sync))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+/// Pull → verify size+sha256 → set mtime → no-clobber rename (with `_N` retry) → read back.
+async fn export_one<D: Device>(
+    dev: &D,
+    f: &PlannedFile,
+    info: &RemoteFileInfo,
+    export_dir: &Path,
+) -> Result<Done, String> {
+    let rel_dir = f.rel_target.parent().unwrap_or(Path::new(""));
+    let name = f
+        .rel_target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Kopieren fehlgeschlagen: ungültiger Dateiname".to_string())?;
+    let dir = export_dir.join(rel_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| io_reason(&e))?;
+    let partial = dir.join(format!(".{name}.partial"));
+    remove_quiet(&partial);
+
+    if let Err(e) = dev.pull(&f.remote_path, &partial).await {
+        remove_quiet(&partial);
+        return Err(device_reason(&e));
+    }
+    let checked = async {
+        let (size, sha) = hash_file_async(partial.clone(), true)
+            .await
+            .map_err(|e| io_reason(&e))?;
+        if size != info.size {
+            return Err("Größe stimmt nicht überein".to_string());
+        }
+        if sha != info.sha256 {
+            return Err("Prüfsumme stimmt nicht überein".to_string());
+        }
+        filetime::set_file_mtime(&partial, FileTime::from_unix_time(info.mtime_s, 0))
+            .map_err(|e| io_reason(&e))
+    }
+    .await;
+    if let Err(reason) = checked {
+        remove_quiet(&partial);
+        return Err(reason);
+    }
+
+    let (stem, ext) = split_ext(name);
+    let mut placed = None;
+    for n in 0..=MAX_SUFFIX {
+        let candidate = if n == 0 {
+            name.to_string()
+        } else {
+            format!("{stem}_{n}{ext}")
+        };
+        match rename_no_clobber(&partial, &dir.join(&candidate)) {
+            Ok(()) => {
+                placed = Some(candidate);
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                remove_quiet(&partial);
+                return Err(io_reason(&e));
+            }
+        }
+    }
+    let Some(final_name) = placed else {
+        remove_quiet(&partial);
+        return Err("Zieldatei existiert bereits".to_string());
+    };
+    let final_abs = dir.join(&final_name);
+
+    // Read back from the final location: only this proves the copy is intact.
+    match hash_file_async(final_abs.clone(), false).await {
+        Ok((size, sha)) if size == info.size && sha == info.sha256 => Ok(Done {
+            rel_target: rel_dir.join(final_name),
+            sha256: sha,
+        }),
+        Ok(_) => {
+            remove_quiet(&final_abs);
+            Err("Prüfsumme nach dem Kopieren stimmt nicht überein".to_string())
+        }
+        Err(e) => {
+            remove_quiet(&final_abs);
+            Err(io_reason(&e))
+        }
+    }
+}
+
+fn append_manifest(
+    manifest: &mut std::fs::File,
+    f: &PlannedFile,
+    done: &Done,
+    info: &RemoteFileInfo,
+) -> std::io::Result<()> {
+    let line = ManifestLine {
+        item_id: f.item_id,
+        remote_path: &f.remote_path,
+        rel_target: &done.rel_target.to_string_lossy(),
+        sha256: &done.sha256,
+        size: info.size,
+        mtime_s: info.mtime_s,
+        verified_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    };
+    let mut buf = serde_json::to_vec(&line).map_err(std::io::Error::other)?;
+    buf.push(b'\n');
+    manifest.write_all(&buf)?;
+    manifest.sync_data()
+}
+
+pub async fn run_export<D: Device>(
+    dev: &D,
+    files: Vec<PlannedFile>,
+    export_dir: &Path,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(Progress),
+) -> ExportReport {
+    let mut report = ExportReport {
+        export_id: export_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        export_dir: export_dir.to_path_buf(),
+        results: Vec::with_capacity(files.len()),
+        cancelled: false,
+    };
+    let mut progress = Progress {
+        done: 0,
+        total: files.len(),
+        bytes_done: 0,
+        bytes_total: 0,
+        current: String::new(),
+    };
+    on_progress(progress.clone());
+
+    let manifest_partial = export_dir.join(MANIFEST_PARTIAL);
+    let mut manifest = match std::fs::OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(&manifest_partial)
+    {
+        Ok(m) => m,
+        Err(e) => {
+            let reason = format!("Manifest konnte nicht angelegt werden: {e}");
+            report.results = files
+                .iter()
+                .map(|f| {
+                    (
+                        f.item_id,
+                        FileOutcome::Failed {
+                            reason: reason.clone(),
+                        },
+                    )
+                })
+                .collect();
+            return report;
+        }
+    };
+
+    for f in &files {
+        if cancel.load(Ordering::SeqCst) {
+            report.cancelled = true;
+            break;
+        }
+        let outcome = match dev.stat_hash(&f.remote_path).await {
+            Err(e) => FileOutcome::Failed {
+                reason: device_reason(&e),
+            },
+            Ok(info) => {
+                progress.bytes_total += info.size;
+                let outcome = match export_one(dev, f, &info, export_dir).await {
+                    Err(reason) => FileOutcome::Failed { reason },
+                    Ok(done) => match append_manifest(&mut manifest, f, &done, &info) {
+                        Ok(()) => FileOutcome::Verified {
+                            rel_target: done.rel_target,
+                            sha256: done.sha256,
+                            size: info.size,
+                        },
+                        Err(e) => FileOutcome::Failed {
+                            reason: format!("Manifest konnte nicht geschrieben werden: {e}"),
+                        },
+                    },
+                };
+                progress.bytes_done += info.size;
+                outcome
+            }
+        };
+        report.results.push((f.item_id, outcome));
+        progress.done += 1;
+        progress.current = f.remote_path.clone();
+        on_progress(progress.clone());
+    }
+
+    drop(manifest);
+    // Best effort: every line was already synced; a failed finalize leaves `.partial` readable.
+    let _ = rename_no_clobber(&manifest_partial, &export_dir.join(MANIFEST));
+    report
+}
+
+/// Renames `from` to `to`, failing with `AlreadyExists` instead of replacing `to`.
+pub fn rename_no_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let f = CString::new(from.as_os_str().as_bytes())?;
+        let t = CString::new(to.as_os_str().as_bytes())?;
+        // SAFETY: both pointers are valid NUL-terminated C strings for the duration of the call.
+        let rc = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        match e.raw_os_error() {
+            // Filesystem without RENAME_EXCL support (SMB, exFAT, ...): fall back.
+            Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL) => {}
+            _ => return Err(e),
+        }
+    }
+    rename_checked(from, to)
+}
+
+/// Non-atomic fallback: refuse if anything (even a dangling symlink) is at `to`, else rename.
+fn rename_checked(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => Err(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            format!("{} existiert bereits", to.display()),
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => std::fs::rename(from, to),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::fake::{FakeDevice, media};
+
+    const MTIME: i64 = 1_732_870_000;
+
+    fn planned(id: u64, remote: &str, rel: &str) -> PlannedFile {
+        PlannedFile {
+            item_id: id,
+            remote_path: remote.to_string(),
+            rel_target: PathBuf::from(rel),
+        }
+    }
+
+    fn bytes(n: u8) -> Vec<u8> {
+        (0..10_000u32).map(|i| (i as u8).wrapping_mul(n)).collect()
+    }
+
+    /// Device with files 1..=3 at `DCIM/Camera/IMG_<i>.jpg`, plans for them.
+    fn setup() -> (FakeDevice, Vec<PlannedFile>) {
+        let d = FakeDevice::new();
+        let mut plans = Vec::new();
+        for i in 1..=3u64 {
+            let remote = format!("DCIM/Camera/IMG_{i}.jpg");
+            d.add(media(i, &remote), bytes(i as u8 + 1), MTIME + i as i64);
+            plans.push(planned(i, &remote, &format!("2026/2026-11-29/IMG_{i}.jpg")));
+        }
+        (d, plans)
+    }
+
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+
+    fn partials(dir: &Path) -> Vec<PathBuf> {
+        let mut all = Vec::new();
+        walk(dir, &mut all);
+        all.into_iter()
+            .filter(|p| p.to_string_lossy().ends_with(".partial"))
+            .collect()
+    }
+
+    fn manifest_lines(dir: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(dir.join("manifest.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn export_dir(tmp: &tempfile::TempDir) -> PathBuf {
+        let d = tmp.path().join("pxlbldr-Export 2026-11-29 14-32");
+        std::fs::create_dir(&d).unwrap();
+        d
+    }
+
+    async fn run(d: &FakeDevice, plans: Vec<PlannedFile>, dir: &Path) -> ExportReport {
+        let cancel = AtomicBool::new(false);
+        run_export(d, plans, dir, &cancel, |_| {}).await
+    }
+
+    fn mtime_of(p: &Path) -> i64 {
+        filetime::FileTime::from_last_modification_time(&std::fs::metadata(p).unwrap())
+            .unix_seconds()
+    }
+
+    #[tokio::test]
+    async fn happy_path_three_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = setup();
+        let mut progress = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let r = run_export(&d, plans, &dir, &cancel, |p| progress.push(p)).await;
+
+        assert_eq!(r.export_id, "pxlbldr-Export 2026-11-29 14-32");
+        assert_eq!(r.export_dir, dir);
+        assert!(!r.cancelled);
+        assert_eq!(r.results.len(), 3);
+        for (i, (id, outcome)) in r.results.iter().enumerate() {
+            let n = i as u64 + 1;
+            assert_eq!(*id, n);
+            let want = bytes(n as u8 + 1);
+            let rel = PathBuf::from(format!("2026/2026-11-29/IMG_{n}.jpg"));
+            assert_eq!(
+                outcome,
+                &FileOutcome::Verified {
+                    rel_target: rel.clone(),
+                    sha256: hex::encode(Sha256::digest(&want)),
+                    size: want.len() as u64,
+                }
+            );
+            assert_eq!(std::fs::read(dir.join(&rel)).unwrap(), want);
+            assert_eq!(mtime_of(&dir.join(&rel)), MTIME + n as i64);
+        }
+        let lines = manifest_lines(&dir);
+        assert_eq!(lines.len(), 3);
+        let l = &lines[0];
+        assert_eq!(l["itemId"], 1);
+        assert_eq!(l["remotePath"], "DCIM/Camera/IMG_1.jpg");
+        assert_eq!(l["relTarget"], "2026/2026-11-29/IMG_1.jpg");
+        assert_eq!(l["sha256"], hex::encode(Sha256::digest(bytes(2))));
+        assert_eq!(l["size"], 10_000);
+        assert_eq!(l["mtimeS"], MTIME + 1);
+        let at = l["verifiedAt"].as_str().unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok(), "{at}");
+        assert!(at.ends_with('Z'), "{at}");
+        assert!(partials(&dir).is_empty());
+        assert!(!dir.join("manifest.jsonl.partial").exists());
+
+        assert_eq!(progress.len(), 4);
+        assert_eq!(progress[0].done, 0);
+        assert_eq!(progress[0].total, 3);
+        let last = progress.last().unwrap();
+        assert_eq!(last.done, 3);
+        assert_eq!(last.bytes_done, 30_000);
+        assert_eq!(last.bytes_total, 30_000);
+    }
+
+    #[tokio::test]
+    async fn corrupt_pull_fails_that_file_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = setup();
+        d.corrupt_pull("DCIM/Camera/IMG_2.jpg");
+        let r = run(&d, plans, &dir).await;
+        assert!(matches!(r.results[0].1, FileOutcome::Verified { .. }));
+        assert_eq!(
+            r.results[1],
+            (
+                2,
+                FileOutcome::Failed {
+                    reason: "Prüfsumme stimmt nicht überein".into()
+                }
+            )
+        );
+        assert!(matches!(r.results[2].1, FileOutcome::Verified { .. }));
+        assert!(!dir.join("2026/2026-11-29/IMG_2.jpg").exists());
+        assert!(partials(&dir).is_empty());
+        assert_eq!(manifest_lines(&dir).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn disconnect_mid_export_fails_item_and_continues() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = setup();
+        d.fail_pull("DCIM/Camera/IMG_2.jpg");
+        let r = run(&d, plans, &dir).await;
+        assert_eq!(r.results.len(), 3);
+        assert!(matches!(r.results[0].1, FileOutcome::Verified { .. }));
+        assert_eq!(
+            r.results[1].1,
+            FileOutcome::Failed {
+                reason: "Verbindung zum Handy verloren".into()
+            }
+        );
+        assert!(matches!(r.results[2].1, FileOutcome::Verified { .. }));
+        assert!(!dir.join("2026/2026-11-29/IMG_2.jpg").exists());
+        assert!(partials(&dir).is_empty());
+        assert_eq!(manifest_lines(&dir).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn special_characters_in_remote_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let d = FakeDevice::new();
+        let remote = "DCIM/Camera/Oma's Geburtstag $1.jpg";
+        d.add(media(9, remote), bytes(5), MTIME);
+        let rel = "2026/2026-11-29/Oma's Geburtstag $1.jpg";
+        let r = run(&d, vec![planned(9, remote, rel)], &dir).await;
+        assert!(
+            matches!(&r.results[0].1, FileOutcome::Verified { rel_target, .. } if rel_target == Path::new(rel))
+        );
+        assert_eq!(std::fs::read(dir.join(rel)).unwrap(), bytes(5));
+        assert_eq!(manifest_lines(&dir)[0]["remotePath"], remote);
+    }
+
+    #[tokio::test]
+    async fn cancel_after_first_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = setup();
+        let cancel = AtomicBool::new(false);
+        let r = run_export(&d, plans, &dir, &cancel, |p| {
+            if p.done == 1 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        })
+        .await;
+        assert!(r.cancelled);
+        assert_eq!(r.results.len(), 1);
+        assert!(matches!(r.results[0].1, FileOutcome::Verified { .. }));
+        assert_eq!(manifest_lines(&dir).len(), 1);
+        assert!(!dir.join("manifest.jsonl.partial").exists());
+        assert!(!dir.join("2026/2026-11-29/IMG_2.jpg").exists());
+        assert!(partials(&dir).is_empty());
+    }
+
+    #[tokio::test]
+    async fn existing_target_is_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = setup();
+        let day = dir.join("2026/2026-11-29");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("IMG_1.jpg"), b"precious").unwrap();
+        std::fs::write(day.join("IMG_1_1.jpg"), b"also precious").unwrap();
+        let r = run(&d, plans, &dir).await;
+        let want = PathBuf::from("2026/2026-11-29/IMG_1_2.jpg");
+        assert!(
+            matches!(&r.results[0].1, FileOutcome::Verified { rel_target, .. } if *rel_target == want),
+            "{:?}",
+            r.results[0]
+        );
+        assert_eq!(std::fs::read(day.join("IMG_1.jpg")).unwrap(), b"precious");
+        assert_eq!(
+            std::fs::read(day.join("IMG_1_1.jpg")).unwrap(),
+            b"also precious"
+        );
+        assert_eq!(std::fs::read(dir.join(&want)).unwrap(), bytes(2));
+        assert_eq!(
+            manifest_lines(&dir)[0]["relTarget"],
+            "2026/2026-11-29/IMG_1_2.jpg"
+        );
+        assert!(partials(&dir).is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_remote_file_fails_with_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let d = FakeDevice::new();
+        let r = run(
+            &d,
+            vec![planned(1, "DCIM/gone.jpg", "2026/x/gone.jpg")],
+            &dir,
+        )
+        .await;
+        match &r.results[0].1 {
+            FileOutcome::Failed { reason } => {
+                assert!(reason.starts_with("Kopieren fehlgeschlagen: "), "{reason}")
+            }
+            o => panic!("{o:?}"),
+        }
+        assert_eq!(manifest_lines(&dir).len(), 0);
+    }
+
+    #[test]
+    fn rename_no_clobber_refuses_existing_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        std::fs::write(&a, b"new").unwrap();
+        std::fs::write(&b, b"old").unwrap();
+        let e = rename_no_clobber(&a, &b).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&b).unwrap(), b"old");
+        assert!(a.exists());
+        let c = tmp.path().join("c");
+        rename_no_clobber(&a, &c).unwrap();
+        assert!(!a.exists());
+        assert_eq!(std::fs::read(&c).unwrap(), b"new");
+    }
+
+    #[test]
+    fn fallback_rename_refuses_existing_target_and_dangling_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        std::fs::write(&a, b"new").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("nowhere"), &b).unwrap();
+        let e = rename_checked(&a, &b).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        let c = tmp.path().join("c");
+        rename_checked(&a, &c).unwrap();
+        assert_eq!(std::fs::read(&c).unwrap(), b"new");
+    }
+
+    #[test]
+    fn run_export_future_is_send() {
+        fn assert_send<T: Send>(_: T) {}
+        let d = FakeDevice::new();
+        let cancel = AtomicBool::new(false);
+        assert_send(run_export(&d, Vec::new(), Path::new("/x"), &cancel, |_| {}));
+    }
+}
