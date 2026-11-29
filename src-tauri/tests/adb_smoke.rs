@@ -317,3 +317,20 @@ async fn speed_comparison() {
         std::fs::read(dir.path().join("s")).unwrap()
     );
 }
+
+/// WRITES to the phone: moves ONE probe image to the Android trash via the adb-server backend.
+/// Runs only when PXLBLDR_TRASH_PROBE_ID is set, and refuses unless that id's path is the
+/// controller-pushed probe file `/storage/emulated/0/Pictures/pxlbldr-probe.jpg`.
+#[tokio::test]
+#[ignore]
+async fn server_trash_probe_only() {
+    let Ok(id) = std::env::var("PXLBLDR_TRASH_PROBE_ID") else { return };
+    let id: u64 = id.parse().expect("numeric id");
+    let dev = srv();
+    let media = dev.list_media().await.expect("list");
+    let item = media.iter().find(|m| m.id == id).expect("probe id listed");
+    assert_eq!(item.path, "/storage/emulated/0/Pictures/pxlbldr-probe.jpg", "refusing: not the probe");
+    assert!(!dev.is_trashed(id).await.unwrap());
+    dev.trash(id).await.expect("trash");
+    assert!(dev.is_trashed(id).await.unwrap(), "not confirmed in trash");
+}
