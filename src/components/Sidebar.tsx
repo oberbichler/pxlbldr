@@ -1,10 +1,21 @@
-import { useMemo } from "react";
-import type { Entry } from "../types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { DeviceInfo, Entry } from "../types";
+import { deviceLabel, isReady, stateText, type Indicator } from "../lib/connection";
+import { PhoneIcon } from "./ConnectScreen";
 import { mediaCounts, sourceCounts } from "../lib/sources";
 import { formatCount } from "../lib/format";
 import { Check } from "./Check";
 
 interface Props {
+  /** Phone whose library is shown. */
+  serial: string;
+  deviceName: string;
+  /** All listed phones (for "Wechseln"). */
+  devices: DeviceInfo[];
+  /** Switching is locked while an export/trash flow is open. */
+  switchLocked: boolean;
+  onSwitch: (serial: string) => void;
+  indicator: Indicator;
   /** All entries of the library (unfiltered). */
   entries: Entry[];
   visibleCount: number;
@@ -32,6 +43,10 @@ export function Sidebar(p: Props) {
 
   return (
     <nav className="sidebar" aria-label="Filter">
+      <DeviceMenu
+        serial={p.serial} name={p.deviceName} devices={p.devices} locked={p.switchLocked}
+        tone={p.indicator.tone} onSwitch={p.onSwitch}
+      />
       <div className="sidebar-scroll">
         <section>
           <h3 className="sidebar-head">Medien</h3>
@@ -62,7 +77,11 @@ export function Sidebar(p: Props) {
         </section>
       </div>
       <div className="sidebar-foot">
-        {formatCount(p.visibleCount)} von {formatCount(p.entries.length)} sichtbar
+        <div>{formatCount(p.visibleCount)} von {formatCount(p.entries.length)} sichtbar</div>
+        <div className={`conn conn-${p.indicator.tone}`} role="status">
+          <span className="dot" aria-hidden="true" />
+          <span className="ellipsis" title={p.indicator.text}>{p.indicator.text}</span>
+        </div>
       </div>
     </nav>
   );
@@ -78,5 +97,80 @@ function Toggle({ label, count, on, onClick }: { label: string; count: number; o
       <span className="side-name ellipsis" title={label}>{label}</span>
       <span className="side-count">{formatCount(count)}</span>
     </button>
+  );
+}
+
+function DeviceMenu({ serial, name, devices, locked, tone, onSwitch }: {
+  serial: string; name: string; devices: DeviceInfo[]; locked: boolean; tone: Indicator["tone"];
+  onSwitch: (serial: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (locked) setOpen(false);
+  }, [locked]);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (ev: MouseEvent) => {
+      if (!ref.current?.contains(ev.target as Node)) setOpen(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open]);
+  const listed = devices.some((d) => d.serial === serial) ? devices : [{ serial, state: "Getrennt", model: null }, ...devices];
+  return (
+    <div className="device-menu" ref={ref}>
+      <div className={`device-current conn-${tone}`}>
+        <PhoneIcon />
+        <span className="device-current-text">
+          <strong className="ellipsis" title={name}>{name}</strong>
+          <span className="serial ellipsis">{serial}</span>
+        </span>
+        <button
+          type="button" className="link" disabled={locked} aria-haspopup="menu" aria-expanded={open}
+          title={locked ? "Während Export/Löschen nicht möglich" : "Anderes Handy wählen"}
+          onClick={() => setOpen((o) => !o)}
+        >
+          Wechseln ▾
+        </button>
+      </div>
+      {open && (
+        <div className="device-list" role="menu">
+          {listed.map((d) => {
+            const current = d.serial === serial;
+            const ready = isReady(d);
+            return (
+              <button
+                key={d.serial} type="button" role="menuitem" className={current ? "device-item current" : "device-item"}
+                disabled={!ready || current}
+                onClick={() => {
+                  setOpen(false);
+                  onSwitch(d.serial);
+                }}
+              >
+                <span className="device-item-text">
+                  <span className="ellipsis">{current ? name : deviceLabel(d)}</span>
+                  <span className="serial ellipsis">{d.serial}</span>
+                </span>
+                <span className={`chip chip-${ready ? "ok" : d.state === "unauthorized" ? "wait" : "bad"}`}>
+                  <span className="dot" aria-hidden="true" />
+                  {current && ready ? "Aktiv" : stateText(d.state)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

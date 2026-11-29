@@ -125,6 +125,8 @@ interface TileProps {
 
 const Tile = memo(function Tile({ serial, entry, size, selected, exported, onClick, onOpen }: TileProps) {
   const [failed, setFailed] = useState(false);
+  // A reload (e.g. after the phone reconnected) brings new entry objects: retry missing thumbnails.
+  useEffect(() => setFailed(false), [entry]);
   const handle = (onCheck: boolean, ev: MouseEvent) => {
     const mods = { shift: ev.shiftKey, meta: ev.metaKey || ev.ctrlKey };
     const action = tileClickAction(onCheck, mods);

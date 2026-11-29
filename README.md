@@ -13,6 +13,33 @@ anschließend in den Android-Papierkorb verschiebt (30 Tage wiederherstellbar, n
   (Ein bestimmter USB-Modus wie „Dateiübertragung" ist für `adb` nicht nötig.)
 - Findet die App `adb` nicht, kann das Programm über **„adb auswählen …"** angegeben werden.
 
+## Verbindung
+
+- Die App fragt alle 2 s `adb devices -l` ab; erst **zwei fehlgeschlagene Abfragen in Folge** gelten als
+  Fehler (ein kurzer adb-Aussetzer trennt nichts).
+- **Kein bereites Handy**: Ein Verbindungsbildschirm zeigt den Live-Status („Suche nach Handy …“) und die
+  vier Schritte (Entwickleroptionen aktivieren → USB-Debugging einschalten → per USB-Kabel verbinden →
+  „USB-Debugging zulassen“ bestätigen, am besten „Immer von diesem Computer zulassen“).
+- **adb fehlt**: Erklärung mit kopierbarem Befehl `brew install android-platform-tools`, **„adb auswählen …“**
+  und **„Erneut prüfen“**.
+- **Pro Gerät eine Karte**: „<Modell> wartet auf Freigabe“ (Handy entsperren und „Zulassen“ tippen),
+  „Verbindung gestört“ (offline: Kabel ab- und wieder anstecken), andere adb-Zustände wörtlich. Geräte ohne
+  Modellnamen (oft noch nicht freigegeben) heißen „Android-Gerät (<Seriennummer>)“.
+- **Mehrere Handys**: Ist genau eins bereit, wird es automatisch geöffnet. Sonst wird das zuletzt verwendete
+  Handy (gespeichert) bevorzugt; ist es nicht da, erscheint eine Geräteauswahl. Gewechselt wird später über
+  **„Wechseln ▾“** oben in der Seitenleiste (gesperrt, solange ein Export-/Lösch-Dialog offen ist). Beim
+  Wechsel wird die Auswahl verworfen (MediaStore-IDs gelten nur pro Handy).
+- **Verbindung getrennt** (Handy weg oder nicht mehr bereit): Die Mediathek bleibt sichtbar, aber
+  abgedunkelt, mit dem Hinweis „Verbindung zum <Modell> getrennt – bitte wieder anschließen.“ Alle Aktionen
+  (Kopieren, Übernehmen, Papierkorb – auch in der Vorschau) sind gesperrt; bereits geladene Vorschaubilder
+  bleiben sichtbar. Kommt **dasselbe** Handy zurück, wird die Mediathek automatisch neu geladen und die
+  Auswahl bleibt erhalten (verschwundene Elemente fallen heraus). Ein **anderes** Handy wird nie automatisch
+  geöffnet, solange eine Mediathek geladen ist – es erscheint als „Zu <Modell> wechseln“ im Hinweis bzw. in
+  „Wechseln ▾“. Löschbefehle prüfen die Verbindung ohnehin unmittelbar vorher selbst; ein laufender Export
+  beendet sich nach mehreren Verbindungsabbrüchen in Folge und zeigt sein Ergebnis wie gewohnt.
+- Unten in der Seitenleiste: **● Verbunden über adb · <Modell>** (grün), **Wartet auf Freigabe** (gelb),
+  **Getrennt** (grau).
+
 ## Entwicklung
 
 ```sh

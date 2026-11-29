@@ -1,5 +1,5 @@
 // Pure German text/number helpers for the UI.
-import type { DeviceInfo, Entry, ExportSummary, FailedItem, TrashReport } from "../types";
+import type { Entry, ExportSummary, FailedItem, TrashReport } from "../types";
 
 const intFmt = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
 const oneDecFmt = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -139,23 +139,4 @@ export function errorText(e: unknown): string {
   if (typeof e === "string") return e;
   if (e instanceof Error && e.message) return e.message;
   return "Unbekannter Fehler";
-}
-
-/** Keep the current serial while it is connected, else prefer a ready device. */
-export function pickSerial(devices: DeviceInfo[], current: string | null): string | null {
-  if (current && devices.some((d) => d.serial === current)) return current;
-  return (devices.find((d) => d.state === "device") ?? devices[0])?.serial ?? null;
-}
-
-/** Status hint for the selected device; null when it is usable. */
-export function deviceMessage(device: DeviceInfo | undefined): string | null {
-  if (!device) return "Kein Gerät verbunden – Pixel per USB anschließen und USB-Debugging aktivieren";
-  if (device.state === "device") return null;
-  if (device.state === "unauthorized") return "Bitte USB-Debugging auf dem Handy erlauben";
-  if (device.state === "offline") return "Gerät ist offline – USB-Kabel trennen und neu verbinden";
-  return `Gerät nicht bereit (${device.state})`;
-}
-
-export function deviceLabel(d: DeviceInfo): string {
-  return d.model ? d.model.replace(/_/g, " ") : d.serial;
 }

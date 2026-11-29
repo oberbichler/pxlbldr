@@ -31,8 +31,10 @@ interface Props {
   hasNext: boolean;
   /** An export/trash dialog is open on top: keys are left to it, the bar stays visible. */
   flowOpen: boolean;
-  /** Copy/trash actions unavailable (flow open or library loading). */
+  /** Copy/trash actions unavailable (flow open, library loading or phone disconnected). */
   actionsDisabled: boolean;
+  /** Banner text while the phone is disconnected (null when connected). */
+  disconnected?: string | null;
   onPrev: () => void;
   onNext: () => void;
   onClose: () => void;
@@ -175,6 +177,8 @@ export function Viewer(p: Props) {
               dims={{ w: entry.width, h: entry.height }}
             />
           )}
+
+        {p.disconnected && <div className="viewer-offline" role="status">{p.disconnected}</div>}
 
         <div className="viewer-edge left">
           <button type="button" className="viewer-nav" onClick={p.onPrev} disabled={!hasPrev}

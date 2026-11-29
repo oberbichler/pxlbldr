@@ -1,17 +1,25 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DeviceInfo, Library } from "../types";
 import { listDevices } from "../api";
-import { deviceLabel, errorText, libraryLine, selectionLine } from "../lib/format";
+import { errorText, libraryLine, selectionLine } from "../lib/format";
 
 const POLL_MS = 2000;
 
 /** Consecutive failed polls before the device list is treated as gone. */
 const FAILURES_BEFORE_ERROR = 2;
 
+export interface DeviceList {
+  devices: DeviceInfo[];
+  error: string | null;
+  /** Polls right away (e.g. "Erneut prüfen", after choosing adb). */
+  refresh: () => void;
+}
+
 /** Polls `listDevices` every 2 s; keeps the previous array while nothing changed. A single failed
- * poll is ignored so a transient adb hiccup does not clear the library. */
-export function useDevices(): { devices: DeviceInfo[]; error: string | null } {
+ * poll is ignored so a transient adb hiccup does not count as a disconnect. */
+export function useDevices(): DeviceList {
   const [state, setState] = useState<{ devices: DeviceInfo[]; error: string | null }>({ devices: [], error: null });
+  const pollRef = useRef<() => void>(() => {});
   useEffect(() => {
     let alive = true;
     let last = "";
@@ -34,6 +42,7 @@ export function useDevices(): { devices: DeviceInfo[]; error: string | null } {
         }
       }
     };
+    pollRef.current = () => void poll();
     poll();
     const t = setInterval(poll, POLL_MS);
     return () => {
@@ -41,13 +50,15 @@ export function useDevices(): { devices: DeviceInfo[]; error: string | null } {
       clearInterval(t);
     };
   }, []);
-  return state;
+  const refresh = useCallback(() => pollRef.current(), []);
+  return { ...state, refresh };
 }
 
 interface Props {
-  devices: DeviceInfo[];
-  serial: string | null;
-  onSerial: (serial: string) => void;
+  /** Name of the phone whose library is shown. */
+  deviceLabel: string;
+  /** That phone is connected and ready (actions and reload need it). */
+  connected: boolean;
   library: Library | null;
   loading: boolean;
   sidebarOpen: boolean;
@@ -56,10 +67,8 @@ interface Props {
   onZoom: (z: number) => void;
   selectedCount: number;
   selectedSize: number;
-  /** Actions disabled: a flow is open, no ready device, or the library is loading. */
+  /** Actions disabled: a flow is open, phone disconnected, or the library is loading. */
   busy: boolean;
-  /** An export/trash flow is open: the device picker is locked too. */
-  flowOpen: boolean;
   onCopy: () => void;
   onTake: () => void;
   onTrash: () => void;
@@ -83,23 +92,7 @@ export function DeviceBar(p: Props) {
             <path d="M4.3 6.5h1.6M4.3 9h1.6M4.3 11.5h1.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
           </svg>
         </button>
-        {p.devices.length > 1 ? (
-          <select
-            className="device"
-            value={p.serial ?? ""}
-            onChange={(e) => p.onSerial(e.target.value)}
-            disabled={p.flowOpen}
-            aria-label="Gerät"
-          >
-            {p.devices.map((d) => (
-              <option key={d.serial} value={d.serial}>
-                {deviceLabel(d)}{d.state === "device" ? "" : ` (${d.state})`}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <span className="device">{p.devices[0] ? deviceLabel(p.devices[0]) : "Kein Gerät"}</span>
-        )}
+        <span className={p.connected ? "device" : "device off"}>{p.deviceLabel}</span>
         <span className="muted">
           {p.loading ? "Lade Mediathek …" : p.library ? libraryLine(p.library.totalCount, p.library.totalSize) : ""}
         </span>
@@ -113,7 +106,7 @@ export function DeviceBar(p: Props) {
           />
           <span aria-hidden>◻</span>
         </label>
-        <button onClick={p.onReload} disabled={p.busy || p.loading || !p.serial}>Neu laden</button>
+        <button onClick={p.onReload} disabled={p.busy || p.loading || !p.connected}>Neu laden</button>
       </div>
       <div className={p.selectedCount > 0 ? "toolbar-row actions has-selection" : "toolbar-row actions"}>
         {p.selectedCount > 0 ? (

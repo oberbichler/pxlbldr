@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Entry, ExportSummary } from "../types";
 import {
-  baseName, classifyTrashed, deviceMessage, errorText, exportSummaryLine, formatBytes, formatCount,
-  groupFailures, libraryLine, notExportedWarning, pickSerial, progressLine, selectionLine, skippedItems,
+  baseName, classifyTrashed, errorText, exportSummaryLine, formatBytes, formatCount,
+  groupFailures, libraryLine, notExportedWarning, progressLine, selectionLine, skippedItems,
   trashEntriesQuestion, trashExportQuestion, trashResultLine,
 } from "./format";
 
@@ -103,20 +103,5 @@ describe("misc", () => {
     expect(errorText("adb fehlt")).toBe("adb fehlt");
     expect(errorText(new Error("kaputt"))).toBe("kaputt");
     expect(errorText(42)).toBe("Unbekannter Fehler");
-  });
-  it("pickSerial keeps current, else prefers ready device", () => {
-    const devs = [
-      { serial: "a", state: "unauthorized", model: null },
-      { serial: "b", state: "device", model: "Pixel_9" },
-    ];
-    expect(pickSerial(devs, "a")).toBe("a");
-    expect(pickSerial(devs, "gone")).toBe("b");
-    expect(pickSerial([devs[0]], null)).toBe("a");
-    expect(pickSerial([], "a")).toBeNull();
-  });
-  it("deviceMessage", () => {
-    expect(deviceMessage(undefined)).toMatch(/^Kein Gerät verbunden/);
-    expect(deviceMessage({ serial: "a", state: "unauthorized", model: null })).toBe("Bitte USB-Debugging auf dem Handy erlauben");
-    expect(deviceMessage({ serial: "a", state: "device", model: null })).toBeNull();
   });
 });

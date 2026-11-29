@@ -10,8 +10,13 @@ import { isControl, isTextEntry } from "./lib/keys";
 import { nextAfterRemoval } from "./lib/viewer";
 import { pruneSelection } from "./lib/grid";
 import { addExported, exportedFor, type ExportedBySerial } from "./lib/exported";
-import { deviceMessage, errorText, pickSerial } from "./lib/format";
+import { errorText } from "./lib/format";
+import { deviceLabel } from "./lib/connection";
+import {
+  connectionView, indicator, liveSerial, loadLastSerial, saveLastSerial, type LoadedPhone,
+} from "./lib/connection";
 import { DeviceBar, useDevices } from "./components/DeviceBar";
+import { ConnectScreen } from "./components/ConnectScreen";
 import { Grid, type ClickMods } from "./components/Grid";
 import { Viewer } from "./components/Viewer";
 import { Sidebar } from "./components/Sidebar";
@@ -29,11 +34,21 @@ const EMPTY: Entry[] = [];
 
 
 export default function App() {
-  const { devices, error: deviceError } = useDevices();
+  const { devices, error: deviceError, refresh: refreshDevices } = useDevices();
+  /** Picked by the user in this session (chooser, device menu, banner). */
   const [chosenSerial, setChosenSerial] = useState<string | null>(null);
-  const serial = pickSerial(devices, chosenSerial);
-  const device = devices.find((d) => d.serial === serial);
-  const readySerial = device?.state === "device" ? device.serial : null;
+  const [lastSerial] = useState(loadLastSerial);
+  /** Phone the loaded `library` belongs to; kept while that phone is disconnected. */
+  const [loaded, setLoaded] = useState<LoadedPhone | null>(null);
+  const view = useMemo(
+    () => connectionView(devices, deviceError, chosenSerial, lastSerial, loaded),
+    [devices, deviceError, chosenSerial, lastSerial, loaded],
+  );
+  /** Ready phone to load / reload (null while disconnected: the library is kept, dimmed). */
+  const target = liveSerial(view);
+  const liveLabel = view.screen === "library" ? view.label : "";
+  const liveLabelRef = useRef(liveLabel);
+  liveLabelRef.current = liveLabel;
 
   const [library, setLibrary] = useState<Library | null>(null);
   const [loading, setLoading] = useState(false);
@@ -48,35 +63,43 @@ export default function App() {
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [anchor, setAnchor] = useState<number | null>(null);
   const [exportedBySerial, setExportedBySerial] = useState<ExportedBySerial>(() => new Map());
-  const exported = exportedFor(exportedBySerial, readySerial);
+  /** Phone of the shown library. */
+  const libSerial = loaded?.serial ?? null;
+  /** Actions only on the loaded phone while it is connected and ready. */
+  const readySerial = target !== null && libSerial === target ? target : null;
+  const exported = exportedFor(exportedBySerial, libSerial);
   /** Export folder per `serial` → entry id (last verified export in this session). */
   const [exportDirs, setExportDirs] = useState<ReadonlyMap<string, ReadonlyMap<number, string>>>(() => new Map());
   const [viewerId, setViewerId] = useState<number | null>(null);
   const [flow, setFlow] = useState<Flow | null>(null);
 
-  // Library load on device change / reload; stale responses are ignored.
+  // Library load when a phone becomes live (first connect, switch, reconnect) or on reload; stale
+  // responses are ignored. A disconnect keeps the library, selection and viewer as they are; the
+  // same phone coming back reloads (selection kept, pruned below); another phone drops everything.
   const loadSeq = useRef(0);
-  const loadedSerial = useRef<string | null | undefined>(undefined);
+  const selectionSerial = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     const seq = ++loadSeq.current;
-    if (deviceChanged(loadedSerial.current, readySerial)) {
+    if (!target) {
+      setLoading(false);
+      return;
+    }
+    if (deviceChanged(selectionSerial.current, target)) {
       setViewerId(null);
       // Ids are per phone: never carry a selection (or the old grid) over to another phone.
       setSelected(new Set());
       setAnchor(null);
       setLibrary(null);
+      setLoaded(null);
     }
-    loadedSerial.current = readySerial;
-    if (!readySerial) {
-      setLibrary(null);
-      setLoading(false);
-      return;
-    }
+    selectionSerial.current = target;
     setLoading(true);
-    loadLibrary(readySerial).then(
+    loadLibrary(target).then(
       (lib) => {
         if (seq !== loadSeq.current) return;
         setLibrary(lib);
+        setLoaded({ serial: target, label: liveLabelRef.current });
+        saveLastSerial(target);
         setLoading(false);
       },
       (e) => {
@@ -85,7 +108,7 @@ export default function App() {
         setError(errorText(e));
       },
     );
-  }, [readySerial, reloadKey]);
+  }, [target, reloadKey]);
 
   const entries = library?.entries ?? EMPTY;
   const byId = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries]);
@@ -215,45 +238,81 @@ export default function App() {
   const pickAdb = async () => {
     try {
       const path = await open({ directory: false, multiple: false, title: "adb-Programm auswählen" });
-      if (typeof path === "string") await setAdbPath(path);
+      if (typeof path === "string") {
+        await setAdbPath(path);
+        refreshDevices();
+      }
     } catch (e) {
       setError(errorText(e));
     }
   };
 
   const viewerEntry = viewerId !== null ? byId.get(viewerId) : undefined;
-  const status = deviceError ?? deviceMessage(device);
+  const ind = indicator(view, devices);
+  const switchTo = (serial: string) => {
+    if (flow) return; // existing rule: no switching while an export/trash dialog is open
+    setChosenSerial(serial);
+  };
 
+  const errorBanner = error && (
+    <div className="banner" role="alert">
+      <span>{error}</span>
+      <button onClick={() => setError(null)} aria-label="Meldung schließen">×</button>
+    </div>
+  );
+
+  if (view.screen !== "library") {
+    return (
+      <div className="app">
+        {errorBanner}
+        <ConnectScreen view={view} onPick={switchTo} onPickAdb={pickAdb} onRetry={refreshDevices} />
+      </div>
+    );
+  }
+
+  const connected = view.connected;
   return (
     <div className="app">
       <DeviceBar
-        devices={devices} serial={serial} onSerial={setChosenSerial}
+        deviceLabel={view.label} connected={connected}
         library={library} loading={loading}
         sidebarOpen={prefs.sidebarOpen} onToggleSidebar={() => setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }))}
         zoom={zoom} onZoom={setZoom}
         selectedCount={selectedEntries.length} selectedSize={selectedSize}
-        busy={flow !== null || !readySerial || loading} flowOpen={flow !== null}
+        busy={flow !== null || !readySerial || loading}
         onCopy={() => startFlow("copy")} onTake={() => startFlow("take")} onTrash={() => startFlow("trash")}
         onReload={() => setReloadKey((k) => k + 1)}
         onClearSelection={() => { setSelected(new Set()); setAnchor(null); }}
       />
-      {error && (
-        <div className="banner" role="alert">
-          <span>{error}</span>
-          <button onClick={() => setError(null)} aria-label="Meldung schließen">×</button>
+      {view.banner && (
+        <div className="banner banner-warn" role="status">
+          <span className="dot pulse" aria-hidden="true" />
+          <span>{view.banner}</span>
+          {view.others.map((d) => (
+            <button key={d.serial} type="button" className="banner-action" disabled={flow !== null} onClick={() => switchTo(d.serial)}>
+              Zu {deviceLabel(d)} wechseln
+            </button>
+          ))}
         </div>
       )}
-      {status ? (
+      {errorBanner}
+      {!library || !libSerial ? (
         <div className="status">
-          <p>{status}</p>
-          {deviceError && <button onClick={pickAdb}>adb auswählen …</button>}
+          {loading ? (
+            <p className="muted">Lade Mediathek von {view.label} …</p>
+          ) : (
+            <>
+              <p>Die Mediathek konnte nicht geladen werden.</p>
+              <button onClick={() => setReloadKey((k) => k + 1)}>Erneut versuchen</button>
+            </>
+          )}
         </div>
-      ) : !library ? (
-        <div className="status"><p className="muted">{loading ? "Lade Mediathek …" : ""}</p></div>
       ) : (
-        <div className="main">
+        <div className={connected ? "main" : "main dimmed"}>
           {prefs.sidebarOpen && (
             <Sidebar
+              serial={libSerial} deviceName={view.label} devices={devices}
+              switchLocked={flow !== null} onSwitch={switchTo} indicator={ind}
               entries={entries} visibleCount={visible.length}
               photos={prefs.photos} videos={prefs.videos} disabledSources={disabledSources}
               onPhotos={(photos) => setPrefs((p) => ({ ...p, photos }))}
@@ -262,20 +321,21 @@ export default function App() {
             />
           )}
           <Grid
-            serial={readySerial ?? ""}
+            serial={libSerial}
             entries={visible} byId={byId} zoom={zoom}
             selected={selected} exported={exported}
             onTileClick={onTileClick} onOpen={onOpen} onToggleDay={onToggleDay}
           />
         </div>
       )}
-      {viewerEntry && readySerial && (
+      {viewerEntry && libSerial && (
         <Viewer
-          serial={readySerial} entry={viewerEntry}
-          exported={exported.has(viewerEntry.id)} exportDir={exportDirs.get(readySerial)?.get(viewerEntry.id)}
+          serial={libSerial} entry={viewerEntry}
+          exported={exported.has(viewerEntry.id)} exportDir={exportDirs.get(libSerial)?.get(viewerEntry.id)}
           selected={selected.has(viewerEntry.id)}
           hasPrev={order.indexOf(viewerEntry.id) > 0} hasNext={order.indexOf(viewerEntry.id) < order.length - 1}
-          flowOpen={flow !== null} actionsDisabled={flow !== null || loading}
+          flowOpen={flow !== null} actionsDisabled={flow !== null || loading || !readySerial}
+          disconnected={!connected ? view.banner : null}
           onPrev={() => step(-1)} onNext={() => step(1)} onClose={() => setViewerId(null)}
           onToggleSelect={toggleViewerSelection}
           onCopy={() => startFlow("copy", [viewerEntry.id])}
