@@ -57,8 +57,13 @@ jobs:
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$dmg"
           sha=$(sha256sum "$dmg" | cut -d' ' -f1)
 
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/oberbichler/homebrew-tap.git" tap
+          # Tolerate a pasted secret with trailing newline/whitespace, and keep the token out of the URL.
+          TAP_TOKEN=$(printf '%s' "$TAP_TOKEN" | tr -d '[:space:]')
+          auth=$(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 -w0)
+          git -c http.extraHeader="AUTHORIZATION: basic ${auth}" \
+            clone https://github.com/oberbichler/homebrew-tap.git tap
           cd tap
+          git config http.extraHeader "AUTHORIZATION: basic ${auth}"
           if [ ! -f Casks/pxlbldr.rb ]; then
             cat > Casks/pxlbldr.rb <<'CASK'
           cask "pxlbldr" do
