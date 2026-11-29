@@ -687,11 +687,10 @@ async fn originals_evicted_oldest_first_over_cap() {
     let c = add(&dev, 32, "a/c.jpg", "image/jpeg", 1, 1, vec![3; 100]);
     let (svc, _dir) = service(dev.clone());
     let svc = svc.with_originals_cap(250);
-    let old = filetime::FileTime::from_unix_time(1_000_000, 0);
     let pa = svc.get_original(&a).await.unwrap();
-    filetime::set_file_mtime(&pa, old).unwrap();
+    crate::fsutil::set_mtime_secs(&pa, 1_000_000).unwrap();
     let pb = svc.get_original(&b).await.unwrap();
-    filetime::set_file_mtime(&pb, filetime::FileTime::from_unix_time(2_000_000, 0)).unwrap();
+    crate::fsutil::set_mtime_secs(&pb, 2_000_000).unwrap();
     // Access a again -> a becomes most recent, b is now oldest.
     assert_eq!(svc.get_original(&a).await.unwrap(), pa);
     let pc = svc.get_original(&c).await.unwrap();

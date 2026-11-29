@@ -245,8 +245,7 @@ async fn export_one<D: Device>(
         if sha != info.sha256 {
             return Err("Prüfsumme stimmt nicht überein".to_string());
         }
-        filetime::set_file_mtime(&partial, FileTime::from_unix_time(info.mtime_s, 0))
-            .map_err(|e| io_reason(&e))
+        crate::fsutil::set_mtime_secs(&partial, info.mtime_s).map_err(|e| io_reason(&e))
     }
     .await;
     if let Err(reason) = checked {
@@ -1007,7 +1006,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("f");
         std::fs::write(&p, b"x").unwrap();
-        filetime::set_file_mtime(&p, filetime::FileTime::from_unix_time(MTIME, 0)).unwrap();
+        crate::fsutil::set_mtime_secs(&p, MTIME).unwrap();
         assert!(mtime_matches(&p, MTIME).unwrap());
         assert!(mtime_matches(&p, MTIME + 2).unwrap());
         assert!(mtime_matches(&p, MTIME - 2).unwrap());

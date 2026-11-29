@@ -158,7 +158,7 @@ impl Device for FakeDevice {
         drop(f);
         // Deliberately wrong mtime (real `pull -a` preserves it): tests must prove that
         // run_export itself sets the remote mtime instead of relying on the transport.
-        filetime::set_file_mtime(local, filetime::FileTime::from_unix_time(mtime - 1000, 0))?;
+        crate::fsutil::set_mtime_secs(local, mtime - 1000)?;
         Ok(())
     }
 

@@ -4,6 +4,7 @@ pub mod commands;
 pub mod details;
 pub mod device;
 pub mod export;
+pub mod fsutil;
 pub mod media;
 pub mod thumbs;
 pub mod trash;

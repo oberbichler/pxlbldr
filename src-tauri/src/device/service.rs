@@ -380,8 +380,7 @@ impl<T: Transport> Device for ServiceDevice<T> {
         file.flush().await?;
         drop(file);
         let _ = s.write_all(&sync_packet(b"QUIT", b"")).await;
-        let t = filetime::FileTime::from_unix_time(st.mtime, 0);
-        filetime::set_file_times(local, t, t)?;
+        crate::fsutil::set_mtime_secs(local, st.mtime)?;
         Ok(())
     }
 

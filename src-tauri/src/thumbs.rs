@@ -403,7 +403,7 @@ fn remove_tmp_files(dir: &Path) {
 }
 
 fn touch(path: &Path) {
-    let _ = filetime::set_file_mtime(path, filetime::FileTime::now());
+    let _ = crate::fsutil::set_times(path, std::time::SystemTime::now());
 }
 
 /// Delete the least recently used originals (by mtime, which we touch on every access) under
