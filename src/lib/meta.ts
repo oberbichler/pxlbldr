@@ -83,3 +83,26 @@ export function formatExifDateTime(local: string, offset: string | null): string
   const text = utcFmt.format(date);
   return offset && /^[+-]\d{2}:\d{2}$/.test(offset) ? `${text} (UTC${offset})` : text;
 }
+
+const headDateFmt: Intl.DateTimeFormatOptions = { weekday: "short", day: "numeric", month: "short", year: "numeric" };
+const headTimeFmt: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
+const headDateLocal = new Intl.DateTimeFormat("de-DE", headDateFmt);
+const headTimeLocal = new Intl.DateTimeFormat("de-DE", headTimeFmt);
+const headDateUtc = new Intl.DateTimeFormat("de-DE", { ...headDateFmt, timeZone: "UTC" });
+const headTimeUtc = new Intl.DateTimeFormat("de-DE", { ...headTimeFmt, timeZone: "UTC" });
+
+/** Big header of the info panel: `Sa., 25. Jan. 2025` and `22:23` (+ ` · UTC+01:00`). Uses the
+ * EXIF camera-local time when known, else the library timestamp in local time. */
+export function infoHeader(sortMs: number, takenLocal?: string | null, offset?: string | null): { date: string; time: string } {
+  const m = takenLocal ? /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/.exec(takenLocal) : null;
+  if (m) {
+    const [y, mo, d, h, mi, s] = m.slice(1).map(Number);
+    const date = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+    if (!Number.isNaN(date.getTime())) {
+      const zone = offset && /^[+-]\d{2}:\d{2}$/.test(offset) ? ` · UTC${offset}` : "";
+      return { date: headDateUtc.format(date), time: headTimeUtc.format(date) + zone };
+    }
+  }
+  const date = new Date(sortMs);
+  return { date: headDateLocal.format(date), time: headTimeLocal.format(date) };
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   cameraName, formatAltitude, formatAperture, formatDuration, formatExifDateTime, formatExposure, formatFocal,
-  formatGps, formatResolution, mapsUrl,
+  formatGps, formatResolution, infoHeader, mapsUrl,
 } from "./meta";
 
 describe("metadata formatting", () => {
@@ -49,5 +49,17 @@ describe("metadata formatting", () => {
     expect(formatExifDateTime("2025-01-25T22:23:05", "+01:00")).toBe("Samstag, 25. Januar 2025 um 22:23:05 (UTC+01:00)");
     expect(formatExifDateTime("2025-01-25T22:23:05", null)).toBe("Samstag, 25. Januar 2025 um 22:23:05");
     expect(formatExifDateTime("garbage", null)).toBeNull();
+  });
+});
+
+describe("infoHeader", () => {
+  it("uses the EXIF local time with offset", () => {
+    expect(infoHeader(0, "2025-01-25T22:23:05", "+01:00")).toEqual({ date: "Sa., 25. Jan. 2025", time: "22:23 · UTC+01:00" });
+    expect(infoHeader(0, "2025-01-25T22:23:05", null).time).toBe("22:23");
+  });
+  it("falls back to the library timestamp for missing or bad EXIF times", () => {
+    const fallback = infoHeader(Date.UTC(2024, 5, 1, 12), null, null);
+    expect(fallback.date).toMatch(/2024/);
+    expect(infoHeader(Date.UTC(2024, 5, 1, 12), "garbage", "+01:00")).toEqual(fallback);
   });
 });

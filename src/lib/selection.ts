@@ -1,7 +1,7 @@
 /**
- * Photo-library selection model (like Google Fotos): a click toggles one item without touching
- * the rest; Shift+click adds the range from the anchor to the clicked item. Cmd/Ctrl behave like
- * a plain click so muscle memory from Finder still works.
+ * Photo-library selection model (like Google Fotos): a toggle flips one item without touching
+ * the rest; Shift adds the range from the anchor to the clicked item. Cmd/Ctrl behave like
+ * a plain toggle so muscle memory from Finder still works.
  */
 export function applyClick(
   sel: Set<number>,
@@ -48,4 +48,14 @@ export function toggleDay(sel: Set<number>, dayIds: number[]): Set<number> {
  * new phone. A reload of the same phone keeps the selection. */
 export function deviceChanged(prevSerial: string | null | undefined, nextSerial: string | null): boolean {
   return prevSerial !== nextSerial;
+}
+
+export type TileAction = "toggle" | "range" | "open";
+
+/** What a click on a grid tile does: the corner check selects (Shift = range), the tile body
+ * opens the detail view unless Cmd/Ctrl (toggle) or Shift (range) is held. */
+export function tileClickAction(onCheck: boolean, mods: { shift: boolean; meta: boolean }): TileAction {
+  if (mods.shift) return "range";
+  if (onCheck || mods.meta) return "toggle";
+  return "open";
 }

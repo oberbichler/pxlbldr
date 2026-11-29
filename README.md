@@ -37,17 +37,38 @@ PXLBLDR_SERIAL=<seriennummer> cargo test -- --ignored
    Unten steht, wie viele Elemente sichtbar sind. Die Einstellungen bleiben gespeichert; neue Quellen sind
    zunächst eingeschaltet. Der Schieberegler ändert die Kachelgröße, **Neu laden** liest die Mediathek neu ein.
    Aktionen wirken nur auf sichtbare (gefilterte) Elemente; ausgeblendete Elemente werden abgewählt.
-2. **Auswählen** (wie in Google Fotos): **Klick** auf eine Kachel wählt sie aus bzw. wieder ab,
-   **Shift+Klick** fügt den Bereich seit dem letzten Klick hinzu, **Cmd+A** = alle sichtbaren,
-   **Esc** oder **✕** = Auswahl aufheben. Der runde Haken neben dem **Tag** wählt alle Elemente
-   des Tages aus bzw. ab (halb gefüllt = teilweise ausgewählt).
+2. **Auswählen** (wie in Google Fotos): Der runde **Haken** oben links auf jeder Kachel wählt sie aus bzw.
+   wieder ab, **Shift+Klick** auf den Haken fügt den Bereich seit dem letzten Klick hinzu. Ein **Klick** auf
+   die übrige Kachel öffnet die Vorschau; **Cmd+Klick** auf die Kachel wählt aus/ab, **Shift+Klick** fügt
+   einen Bereich hinzu. **Cmd+A** = alle sichtbaren, **Esc** oder **✕** = Auswahl aufheben. Der runde Haken
+   neben dem **Tag** wählt alle Elemente des Tages aus bzw. ab (halb gefüllt = teilweise ausgewählt).
    Beim Wechsel auf ein anderes Handy wird die Auswahl verworfen.
-3. **Vorschau**: **Doppelklick** auf eine Kachel oder **Leertaste** (öffnet das markierte Element).
-   In der Vorschau blättern **←/→**; **Esc** oder **Leertaste** schließt sie.
-   Rechts zeigt die Vorschau die **Metadaten** in Abschnitten: **Datei** (Name, Ordner, Größe, Typ, Auflösung,
-   Dauer bei Videos), **Aufnahme** (Datum & Uhrzeit, Kamera, Objektiv, Blende, Belichtung, ISO, Brennweite –
-   aus den EXIF-Daten, nur lesend vom Handy), **Ort** (GPS-Position mit **In Karten öffnen**) und **Status**
-   (Motion Photo, RAW-Paar, in dieser Sitzung kopiert samt Export-Ordner).
+3. **Vorschau** (Detailansicht): **Klick** auf eine Kachel oder **Leertaste** (öffnet das markierte Element).
+   Das Bild füllt das Fenster auf schwarzem Grund; die obere Leiste blendet sich nach kurzer Zeit ohne
+   Mausbewegung aus. Oben links **←** führt zurück zur Übersicht, rechts stehen **Auswählen** (Haken, teilt
+   die Auswahl mit der Übersicht), **Info** (ⓘ), **Kopieren** (⤓, exportiert nur dieses Element),
+   **In den Papierkorb** (nur dieses Element, mit derselben Warnung wie oben) und **⋮** mit
+   **Übernehmen & vom Handy löschen** sowie dem Ordner auf dem Handy. Nach dem Verschieben in den Papierkorb
+   zeigt die Vorschau das nächste Element (bzw. das vorherige, wenn es das letzte war).
+   Blättern mit den runden Pfeilen am linken/rechten Rand oder **←/→**.
+   **Zoom** (Fotos): **Doppelklick** wechselt zwischen Einpassen und 100 % an der Klickstelle, **Mausrad** bzw.
+   **Zwei-Finger-Zoom** zoomt 1×–4× um den Mauszeiger, **Ziehen** verschiebt den Ausschnitt; beim Blättern
+   wird der Zoom zurückgesetzt. Bis das Original geladen ist, erscheint das Vorschaubild unscharf.
+   Videos laufen mit Bedienelementen; die **Leertaste** startet/pausiert sie.
+   Das **Info**-Feld (rechts, bleibt gespeichert) zeigt oben Datum und Uhrzeit und darunter die
+   **Metadaten**: **Datei** (Name, Ordner, Größe, Typ, Auflösung, Dauer bei Videos), **Aufnahme**
+   (Datum & Uhrzeit, Kamera, Objektiv, Blende, Belichtung, ISO, Brennweite – aus den EXIF-Daten, nur lesend vom
+   Handy), **Ort** (GPS-Position mit **In Karten öffnen**) und **Status** (Motion Photo, RAW-Paar, in dieser
+   Sitzung kopiert samt Export-Ordner).
+
+   | Taste | in der Vorschau |
+   |---|---|
+   | **Esc** | zurück zur Übersicht (schließt zuerst ein offenes Menü) |
+   | **← / →** | vorheriges / nächstes Element |
+   | **X** | Element aus-/abwählen |
+   | **I** | Info ein-/ausblenden |
+   | **Entf / ⌫** | In den Papierkorb (mit Bestätigung) |
+   | **Leertaste** | Video: Wiedergabe/Pause · Foto: zurück zur Übersicht |
 4. **Kopieren** exportiert die Auswahl in einen neuen Ordner, ohne etwas am Handy zu ändern.
    Kopierte und geprüfte Elemente bekommen das Abzeichen **„✓ Kopiert"** (nur für diese Sitzung).
 5. **Übernehmen & vom Handy löschen** kopiert und prüft die Auswahl und bietet danach an, **nur die in

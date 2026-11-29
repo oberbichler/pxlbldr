@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyClick, checkState, deviceChanged, toggleDay } from "./selection";
+import { applyClick, checkState, deviceChanged, tileClickAction, toggleDay } from "./selection";
 
 describe("deviceChanged", () => {
   it("drops the selection when the phone changes, is unplugged or first loads", () => {
@@ -63,5 +63,18 @@ describe("toggleDay", () => {
   });
   it("deselects all when all selected", () => {
     expect([...toggleDay(new Set([1, 2, 3, 9]), [1, 2, 3])]).toEqual([9]);
+  });
+});
+
+describe("tileClickAction", () => {
+  it("corner check toggles, Shift on the check adds a range", () => {
+    expect(tileClickAction(true, none)).toBe("toggle");
+    expect(tileClickAction(true, { shift: false, meta: true })).toBe("toggle");
+    expect(tileClickAction(true, { shift: true, meta: false })).toBe("range");
+  });
+  it("tile body opens; Cmd/Ctrl toggles, Shift adds a range", () => {
+    expect(tileClickAction(false, none)).toBe("open");
+    expect(tileClickAction(false, { shift: false, meta: true })).toBe("toggle");
+    expect(tileClickAction(false, { shift: true, meta: false })).toBe("range");
   });
 });

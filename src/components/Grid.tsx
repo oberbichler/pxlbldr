@@ -1,10 +1,10 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Entry } from "../types";
 import { buildRows } from "../lib/layout";
 import { gridMetrics } from "../lib/grid";
 import { thumbUrl } from "../api";
-import { checkState } from "../lib/selection";
+import { checkState, tileClickAction } from "../lib/selection";
 import { Check } from "./Check";
 
 const GAP = 4;
@@ -125,13 +125,18 @@ interface TileProps {
 
 const Tile = memo(function Tile({ serial, entry, size, selected, exported, onClick, onOpen }: TileProps) {
   const [failed, setFailed] = useState(false);
+  const handle = (onCheck: boolean, ev: MouseEvent) => {
+    const mods = { shift: ev.shiftKey, meta: ev.metaKey || ev.ctrlKey };
+    const action = tileClickAction(onCheck, mods);
+    if (action === "open") onOpen(entry.id);
+    else onClick(entry.id, { shift: action === "range", meta: mods.meta });
+  };
   return (
     <div
       className={selected ? "tile selected" : "tile"}
       style={{ width: size, height: size }}
       title={entry.name}
-      onClick={(ev) => onClick(entry.id, { shift: ev.shiftKey, meta: ev.metaKey || ev.ctrlKey })}
-      onDoubleClick={() => onOpen(entry.id)}
+      onClick={(ev) => handle(false, ev)}
     >
       <div className="tile-media">
         {failed ? (
@@ -146,7 +151,17 @@ const Tile = memo(function Tile({ serial, entry, size, selected, exported, onCli
       </div>
       {entry.kind === "video" && !failed && <span className="play" aria-hidden="true">▶</span>}
       <span className="tile-shade" />
-      <span className="tile-check"><Check state={selected ? "on" : "off"} /></span>
+      <button
+        type="button" className="tile-check" tabIndex={-1}
+        aria-pressed={selected} aria-label={selected ? "Abwählen" : "Auswählen"}
+        title={selected ? "Abwählen (Shift: Bereich)" : "Auswählen (Shift: Bereich)"}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          handle(true, ev);
+        }}
+      >
+        <Check state={selected ? "on" : "off"} />
+      </button>
       <span className="badges">
         {entry.kind === "video" && <span className="badge">▶ Video</span>}
         {entry.motion && <span className="badge">◉ Motion</span>}

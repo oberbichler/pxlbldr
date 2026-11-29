@@ -6,6 +6,8 @@ import { loadLibrary, setAdbPath } from "./api";
 import { filterEntries } from "./lib/layout";
 import { loadPrefs, savePrefs } from "./lib/prefs";
 import { applyClick, deviceChanged, toggleDay } from "./lib/selection";
+import { isControl, isTextEntry } from "./lib/keys";
+import { nextAfterRemoval } from "./lib/viewer";
 import { pruneSelection } from "./lib/grid";
 import { addExported, exportedFor, type ExportedBySerial } from "./lib/exported";
 import { deviceMessage, errorText, pickSerial } from "./lib/format";
@@ -16,25 +18,15 @@ import { Sidebar } from "./components/Sidebar";
 import { ExportFlow, type ExportMode } from "./components/ExportFlow";
 import { TrashFlow } from "./components/TrashFlow";
 
+/** `scoped`: started from the detail view for explicit entries (not the grid selection). */
 type Flow =
-  | { kind: "export"; mode: ExportMode; serial: string; entries: Entry[] }
-  | { kind: "trash"; serial: string; entries: Entry[] };
+  | { kind: "export"; mode: ExportMode; serial: string; entries: Entry[]; scoped: boolean }
+  | { kind: "trash"; serial: string; entries: Entry[]; scoped: boolean };
+
+type FlowKind = "copy" | "take" | "trash";
 
 const EMPTY: Entry[] = [];
 
-const NON_TEXT_INPUTS = ["checkbox", "radio", "range", "button", "submit"];
-
-/** Text entry fields keep Cmd+A / Esc for themselves. */
-function isTextEntry(t: EventTarget | null): boolean {
-  if (!(t instanceof HTMLElement)) return false;
-  if (t instanceof HTMLInputElement) return !NON_TEXT_INPUTS.includes(t.type);
-  return t.isContentEditable || t.tagName === "TEXTAREA";
-}
-
-/** Controls that react to Space themselves. */
-function isControl(t: EventTarget | null): boolean {
-  return t instanceof HTMLElement && ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(t.tagName);
-}
 
 export default function App() {
   const { devices, error: deviceError } = useDevices();
@@ -67,8 +59,8 @@ export default function App() {
   const loadedSerial = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     const seq = ++loadSeq.current;
-    setViewerId(null);
     if (deviceChanged(loadedSerial.current, readySerial)) {
+      setViewerId(null);
       // Ids are per phone: never carry a selection (or the old grid) over to another phone.
       setSelected(new Set());
       setAnchor(null);
@@ -109,12 +101,25 @@ export default function App() {
     setSelected((s) => pruneSelection(s, ids));
   }, [order]);
 
+  // Detail view across reloads: keep it open while its entry still exists; when it disappeared
+  // (e.g. moved to the trash) show the next remaining entry, else the previous one, else close.
+  const viewerOrder = useRef<number[]>([]);
+  useEffect(() => {
+    if (viewerId === null) return;
+    const ids = new Set(order);
+    if (ids.has(viewerId)) {
+      viewerOrder.current = order;
+    } else if (!loading) {
+      setViewerId(nextAfterRemoval(viewerOrder.current, viewerId, (id) => ids.has(id)));
+    }
+  }, [order, viewerId, loading]);
+
   const selectedEntries = useMemo(() => visible.filter((e) => selected.has(e.id)), [visible, selected]);
   const selectedSize = useMemo(() => selectedEntries.reduce((n, e) => n + e.totalSize, 0), [selectedEntries]);
 
   // Stable callbacks for memoized tiles; read current state through a ref.
-  const live = useRef({ selected, anchor, order, viewerId, flow, selectedEntries });
-  live.current = { selected, anchor, order, viewerId, flow, selectedEntries };
+  const live = useRef({ selected, anchor, order, viewerId, flow, selectedEntries, visible });
+  live.current = { selected, anchor, order, viewerId, flow, selectedEntries, visible };
 
   const onTileClick = useCallback((id: number, mods: ClickMods) => {
     const { selected, order, anchor } = live.current;
@@ -135,6 +140,7 @@ export default function App() {
     if (viewerId === null || order.length === 0) return;
     const i = order.indexOf(viewerId);
     const next = order[Math.min(order.length - 1, Math.max(0, (i === -1 ? 0 : i) + delta))];
+    if (next === viewerId) return;
     setViewerId(next);
     setAnchor(next);
   }, []);
@@ -143,14 +149,7 @@ export default function App() {
     const onKey = (ev: KeyboardEvent) => {
       const { flow, viewerId, selected, anchor, order } = live.current;
       if (flow) return; // dialogs handle their own keys
-      if (viewerId !== null) {
-        if (ev.key === "Escape" || ev.key === " ") setViewerId(null);
-        else if (ev.key === "ArrowLeft") step(-1);
-        else if (ev.key === "ArrowRight") step(1);
-        else return;
-        ev.preventDefault();
-        return;
-      }
+      if (viewerId !== null) return; // the detail view handles its own keys
       if (isTextEntry(ev.target)) return;
       if (ev.key === "a" && (ev.metaKey || ev.ctrlKey)) {
         ev.preventDefault();
@@ -166,23 +165,41 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [step]);
+  }, []);
 
-  const startFlow = (kind: "copy" | "take" | "trash") => {
-    const { selectedEntries } = live.current;
-    if (!readySerial || selectedEntries.length === 0 || flow) return;
-    setViewerId(null);
+  /** Starts a flow for the grid selection, or for `entryIds` (detail view; the viewer stays open). */
+  const startFlow = (kind: FlowKind, entryIds?: number[]) => {
+    const { selectedEntries, visible, flow } = live.current;
+    const entries = entryIds ? visible.filter((e) => entryIds.includes(e.id)) : selectedEntries;
+    if (!readySerial || loading || entries.length === 0 || flow) return;
+    const scoped = entryIds !== undefined;
+    if (!scoped) setViewerId(null);
     setFlow(kind === "trash"
-      ? { kind: "trash", serial: readySerial, entries: selectedEntries }
-      : { kind: "export", mode: kind, serial: readySerial, entries: selectedEntries });
+      ? { kind: "trash", serial: readySerial, entries, scoped }
+      : { kind: "export", mode: kind, serial: readySerial, entries, scoped });
   };
 
   const closeFlow = useCallback((trashed: boolean) => {
+    const { flow } = live.current;
     setFlow(null);
     if (trashed) {
-      setSelected(new Set());
+      if (flow?.scoped) {
+        // Single item from the detail view: only drop that item, keep the grid selection.
+        const ids = new Set(flow.entries.map((e) => e.id));
+        setSelected((s) => new Set([...s].filter((id) => !ids.has(id))));
+      } else {
+        setSelected(new Set());
+      }
       setReloadKey((k) => k + 1);
     }
+  }, []);
+
+  const toggleViewerSelection = useCallback(() => {
+    const { selected, order, anchor, viewerId } = live.current;
+    if (viewerId === null) return;
+    const r = applyClick(selected, order, anchor, viewerId, { shift: false, meta: false });
+    setSelected(r.sel);
+    setAnchor(r.anchor);
   }, []);
 
   const onExported = useCallback((serial: string, ids: number[], exportDir: string) => {
@@ -256,8 +273,14 @@ export default function App() {
         <Viewer
           serial={readySerial} entry={viewerEntry}
           exported={exported.has(viewerEntry.id)} exportDir={exportDirs.get(readySerial)?.get(viewerEntry.id)}
-          position={`${order.indexOf(viewerEntry.id) + 1} / ${order.length}`}
+          selected={selected.has(viewerEntry.id)}
+          hasPrev={order.indexOf(viewerEntry.id) > 0} hasNext={order.indexOf(viewerEntry.id) < order.length - 1}
+          flowOpen={flow !== null} actionsDisabled={flow !== null || loading}
           onPrev={() => step(-1)} onNext={() => step(1)} onClose={() => setViewerId(null)}
+          onToggleSelect={toggleViewerSelection}
+          onCopy={() => startFlow("copy", [viewerEntry.id])}
+          onTake={() => startFlow("take", [viewerEntry.id])}
+          onTrash={() => startFlow("trash", [viewerEntry.id])}
         />
       )}
       {flow?.kind === "export" && (

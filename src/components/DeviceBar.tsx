@@ -122,7 +122,7 @@ export function DeviceBar(p: Props) {
             <span className="selection">{selectionLine(p.selectedCount, p.selectedSize)}</span>
           </>
         ) : (
-          <span className="hint">Klicken zum Auswählen · Shift-Klick für Bereich · Doppelklick zum Ansehen</span>
+          <span className="hint">Haken zum Auswählen · Klick zum Öffnen · Shift für Bereich</span>
         )}
         <span className="spacer" />
         <button onClick={p.onCopy} disabled={noSel}>Kopieren</button>
