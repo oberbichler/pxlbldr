@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileOutcome {
     Verified {
+        /// Path on the phone that was pulled and verified (trash re-hashes exactly this).
+        remote_path: String,
         rel_target: PathBuf,
         sha256: String,
         size: u64,
@@ -308,6 +310,7 @@ pub async fn run_export<D: Device>(
                     Err(reason) => FileOutcome::Failed { reason },
                     Ok(done) => match append_manifest(&mut manifest, f, &done, &info) {
                         Ok(()) => FileOutcome::Verified {
+                            remote_path: f.remote_path.clone(),
                             rel_target: done.rel_target,
                             sha256: done.sha256,
                             size: info.size,
@@ -466,6 +469,7 @@ mod tests {
             assert_eq!(
                 outcome,
                 &FileOutcome::Verified {
+                    remote_path: format!("DCIM/Camera/IMG_{n}.jpg"),
                     rel_target: rel.clone(),
                     sha256: hex::encode(Sha256::digest(&want)),
                     size: want.len() as u64,
