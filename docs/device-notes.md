@@ -39,5 +39,14 @@ second SOI at offset 1306 → an embedded EXIF thumbnail exists.
 `adb pull -a <remote> <local>` preserves mtime (local mtime == remote `%Y`), sha256 identical.
 ~36 MB/s over USB.
 
-## Trash
-(pending)
+## Trash (verified with our own pushed probe image, confirmed manually in Google Fotos → Papierkorb)
+    content update --uri content://media/external/file/<ID> --bind is_trashed:i:1
+- Exit 0, no output. The item then appears in Google Fotos → Papierkorb (recoverable).
+- Afterwards the row is NOT returned by any shell query (default query hides trashed rows;
+  `--where 'is_trashed=1'` → `No result found.`; `?includeTrashed=true` ignored;
+  `--extra android:query-arg-match-trashed:i:1` rejected by the CLI because of the colon).
+  The file is also invisible to the shell (FUSE hides `.trashed-*`).
+- Therefore `is_trashed(id)` is implemented as: `content query … --where '_id=<ID>'` returns
+  `No result found.` (row hidden ⇒ trashed or gone). Combined with the fact that the only
+  write we ever issue is the `is_trashed:i:1` update, this confirms the move to trash.
+- Registering a pushed file: `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/…`.
