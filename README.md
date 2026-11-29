@@ -9,8 +9,9 @@ anschließend in den Android-Papierkorb verschiebt (30 Tage wiederherstellbar, n
 - macOS
 - `brew install android-platform-tools` (stellt `adb` bereit)
 - Auf dem Pixel: Entwickleroptionen aktivieren und **USB-Debugging** einschalten.
-- USB-Modus auf **Dateiübertragung** stellen.
-- Beim ersten Verbinden den Dialog **„Zulassen"** (USB-Debugging-Fingerabdruck) auf dem Handy bestätigen.
+- Beim ersten Verbinden den Dialog **„USB-Debugging zulassen"** auf dem Handy bestätigen.
+  (Ein bestimmter USB-Modus wie „Dateiübertragung" ist für `adb` nicht nötig.)
+- Findet die App `adb` nicht, kann das Programm über **„adb auswählen …"** angegeben werden.
 
 ## Entwicklung
 
@@ -29,23 +30,42 @@ PXLBLDR_SERIAL=<seriennummer> cargo test -- --ignored
 
 ## Bedienung
 
-1. **Filter** setzen (Zeitraum, Ordner usw.), um die Fotoliste einzugrenzen.
-2. **Auswählen**: Klick = einzeln, Shift+Klick = Bereich, Cmd+Klick = hinzufügen/entfernen.
-   Die **Tag-Checkbox** wählt alle Fotos eines Tages.
-3. **Leertaste** öffnet die Vorschau des markierten Fotos.
+1. **Filter** in der Werkzeugleiste grenzen die Übersicht ein:
+   **Art** (Alle / Fotos / Videos / Screenshots) und **Quelle** (Alle Quellen / Kamera / WhatsApp /
+   Screenshots / Andere). Der Schieberegler ändert die Kachelgröße, **Neu laden** liest die Mediathek neu ein.
+   Aktionen wirken nur auf sichtbare (gefilterte) Elemente.
+2. **Auswählen**: Klick = einzeln, Shift+Klick = Bereich, Cmd+Klick = hinzufügen/entfernen,
+   **Cmd+A** = alle sichtbaren, **Esc** = Auswahl aufheben. Die **Tag-Checkbox** wählt alle Elemente eines Tages.
+   Beim Wechsel auf ein anderes Handy wird die Auswahl verworfen.
+3. **Vorschau**: **Doppelklick** auf eine Kachel oder **Leertaste** (öffnet das markierte Element).
+   In der Vorschau blättern **←/→**; **Esc** oder **Leertaste** schließt sie.
 4. **Kopieren** exportiert die Auswahl in einen neuen Ordner, ohne etwas am Handy zu ändern.
-5. **Übernehmen & vom Handy löschen** kopiert, prüft und verschiebt nur erfolgreich geprüfte Dateien
-   in den Papierkorb.
-6. **In den Papierkorb** verschiebt bereits exportierte, geprüfte Dateien nachträglich.
+   Kopierte und geprüfte Elemente bekommen das Abzeichen **„✓ exportiert"** (nur für diese Sitzung).
+5. **Übernehmen & vom Handy löschen** kopiert und prüft die Auswahl und bietet danach an, **nur die in
+   diesem Export erfolgreich geprüften** Elemente in den Android-Papierkorb zu verschieben (RAW+JPG nur
+   als vollständiges Paar; vorher wird jede Datei auf dem Handy erneut geprüft, ob sie unverändert ist).
+   Wird der Export abgebrochen, wird nichts gelöscht.
+6. **In den Papierkorb** verschiebt die Auswahl **ohne Prüfung** in den Android-Papierkorb. Elemente, die
+   in dieser Sitzung nicht kopiert und geprüft wurden, werden vorher in einer roten Warnung gezählt.
+   Für Fotos, die noch nicht gesichert sind, stattdessen „Übernehmen & vom Handy löschen" verwenden.
+
+Das Verschieben in den Papierkorb zeigt den Fortschritt (`x / y` Dateien) und lässt sich **abbrechen**;
+bereits verschobene Elemente bleiben im Papierkorb, der Rest bleibt unverändert auf dem Handy.
 
 ## Sicherheitsregeln
 
 - Dateien werden **byte-exakt** kopiert; jede Datei wird per **Prüfsumme (SHA-256)** und **Rücklesen** der
   lokalen Kopie verifiziert.
 - **Nie überschreiben**: Jeder Export geht in einen neuen Ordner; bestehende Dateien bleiben unangetastet.
-- Vom Handy wird **nur** gelöscht, was verifiziert wurde, und nur **in den Android-Papierkorb**
-  (30 Tage wiederherstellbar), nie endgültig.
-- **Gerätebindung**: Löschen wirkt nur auf das Gerät, von dem exportiert wurde.
+- „Übernehmen & vom Handy löschen" löscht **nur**, was in diesem Export verifiziert wurde und auf dem Handy
+  unverändert ist; nach einem **abgebrochenen** Export wird nichts gelöscht. Bricht die Verbindung zum
+  Handy mehrmals hintereinander ab, wird der Export beendet.
+- „In den Papierkorb" verschiebt **ohne** Prüfung (mit Warnung, siehe oben).
+- Gelöscht wird nur **in den Android-Papierkorb** (30 Tage wiederherstellbar), nie endgültig.
+  **Speicher auf dem Handy wird erst nach 30 Tagen frei** – oder sobald der Papierkorb in Google Fotos
+  geleert wird.
+- **Gerätebindung**: Löschen wirkt nur auf das Gerät, von dem die Mediathek geladen bzw. exportiert wurde;
+  ist es nicht (mehr) verbunden, wird nichts gelöscht.
 - Das **Google-Fotos-Backup bleibt unberührt**.
 
 ## Export-Ordner
