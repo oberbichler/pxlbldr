@@ -53,13 +53,8 @@ async fn check_pull<D: Device>(dev: &D, m: &RawMedia, dir: &std::path::Path) -> 
         "{}",
         m.path
     );
-    let mtime =
-        filetime::FileTime::from_last_modification_time(&std::fs::metadata(&local).unwrap());
-    assert_eq!(
-        mtime.unix_seconds(),
-        info.mtime_s,
-        "pull -a preserves mtime"
-    );
+    let mtime = pxlbldr_lib::fsutil::mtime_secs(&std::fs::metadata(&local).unwrap()).unwrap();
+    assert_eq!(mtime, info.mtime_s, "pull -a preserves mtime");
     println!(
         "  ok pull {} size={} mtime={} progress_calls={} last={}",
         m.path,

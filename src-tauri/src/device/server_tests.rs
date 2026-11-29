@@ -717,10 +717,7 @@ async fn pull_with_progress_mtime_and_errors() {
     assert_eq!(seen.len(), 4);
     assert_eq!(*seen.last().unwrap(), content.len() as u64);
     let meta = std::fs::metadata(&local).unwrap();
-    assert_eq!(
-        filetime::FileTime::from_last_modification_time(&meta).unix_seconds(),
-        1_737_883_604
-    );
+    assert_eq!(crate::fsutil::mtime_secs(&meta).unwrap(), 1_737_883_604);
 
     // Plain pull works the same.
     let local2 = tmp.path().join("plain.jpg");

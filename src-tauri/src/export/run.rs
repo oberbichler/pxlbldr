@@ -1,7 +1,6 @@
 //! Verified export run: pull → verify → no-clobber rename → read-back → manifest.
 use super::plan::{PlannedFile, split_ext};
 use crate::device::{Device, DeviceError, RemoteFileInfo};
-use filetime::FileTime;
 use sha2::{Digest, Sha256};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -317,8 +316,8 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Local mtime within ±2 s of the remote mtime (FAT/exFAT have 2 s resolution).
 fn mtime_matches(p: &Path, mtime_s: i64) -> std::io::Result<bool> {
-    let local = FileTime::from_last_modification_time(&std::fs::symlink_metadata(p)?);
-    Ok((local.unix_seconds() - mtime_s).abs() <= 2)
+    let local = crate::fsutil::mtime_secs(&std::fs::symlink_metadata(p)?)?;
+    Ok((local - mtime_s).abs() <= 2)
 }
 
 fn append_manifest(
@@ -609,8 +608,7 @@ mod tests {
     }
 
     fn mtime_of(p: &Path) -> i64 {
-        filetime::FileTime::from_last_modification_time(&std::fs::metadata(p).unwrap())
-            .unix_seconds()
+        crate::fsutil::mtime_secs(&std::fs::metadata(p).unwrap()).unwrap()
     }
 
     #[tokio::test]

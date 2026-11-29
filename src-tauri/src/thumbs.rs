@@ -422,7 +422,7 @@ fn evict_originals(root: &Path, cap: u64, keep: &Path) {
                 continue;
             }
             total += md.len();
-            let mtime = filetime::FileTime::from_last_modification_time(&md);
+            let mtime = md.modified().unwrap_or(std::time::UNIX_EPOCH);
             files.push((mtime, md.len(), e.path()));
         }
     }

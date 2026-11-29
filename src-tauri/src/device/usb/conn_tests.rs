@@ -536,8 +536,8 @@ async fn services_run_over_usb_streams() {
     .unwrap();
     let want = &fake.files["/sdcard/DCIM/big file.mp4"].0;
     assert_eq!(&std::fs::read(&local).unwrap(), want);
-    let mt = filetime::FileTime::from_last_modification_time(&std::fs::metadata(&local).unwrap());
-    assert_eq!(mt.unix_seconds(), 1_737_000_000);
+    let mt = crate::fsutil::mtime_secs(&std::fs::metadata(&local).unwrap()).unwrap();
+    assert_eq!(mt, 1_737_000_000);
     assert!(calls.load(Ordering::SeqCst) >= 4);
     assert!(matches!(
         dev.pull("/sdcard/missing.jpg", &dir.path().join("m")).await,
