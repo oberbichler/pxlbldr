@@ -490,7 +490,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let row = "Row: 0 _id=1000000021, _data=/storage/emulated/0/DCIM/Camera/a.jpg, relative_path=DCIM/Camera/, _display_name=a.jpg, _size=1, datetaken=1, date_modified=1, width=1, height=1, mime_type=image/jpeg, orientation=NULL\n";
+        let row = "Row: 0 _id=1000000021, _data=/storage/emulated/0/DCIM/Camera/a.jpg, relative_path=DCIM/Camera/, _display_name=a.jpg, _size=1, datetaken=1, date_modified=1, width=1, height=1, mime_type=image/jpeg, orientation=NULL, duration=NULL\n";
         assert_eq!(parse_media_listing(row).unwrap().len(), 1);
         for bad in ["", "\n", "  \n"] {
             assert!(

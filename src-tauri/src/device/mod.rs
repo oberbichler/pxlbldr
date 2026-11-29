@@ -55,6 +55,8 @@ pub struct RawMedia {
     pub height: u32,
     pub mime: String,
     pub orientation: u16,
+    /// Video duration in ms (`duration`; `NULL` for images ⇒ `None`).
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

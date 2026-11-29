@@ -1,7 +1,7 @@
 // Typed wrappers around the Tauri commands, events and custom protocols.
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { DeviceInfo, ExportSummary, Library, Progress, TrashProgress, TrashReport } from "./types";
+import type { DeviceInfo, ExportSummary, Library, MediaDetails, Progress, TrashProgress, TrashReport } from "./types";
 
 // All command errors are German strings (rejected promise value).
 
@@ -43,6 +43,10 @@ export const setAdbPath = (path: string | null) => invoke<void>("set_adb_path", 
 /** Local path of the cached original (for videos, use `convertFileSrc`). */
 export const originalPath = (serial: string, id: number) =>
   invoke<string>("original_path", { serial, id });
+
+/** EXIF capture details (read-only; empty for videos / files without EXIF). */
+export const mediaDetails = (serial: string, id: number) =>
+  invoke<MediaDetails>("media_details", { serial, id });
 
 /** `asset://` URL of the cached original, for `<video src>`. */
 export const originalFileUrl = async (serial: string, id: number) =>

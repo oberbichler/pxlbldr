@@ -13,13 +13,15 @@ to `adb shell` and quote every value inside it with `shell_quote`:
 ## MediaStore listing
 Command (works):
 
-    content query --uri content://media/external/file --projection _id:_data:relative_path:_display_name:_size:datetaken:date_modified:width:height:mime_type:orientation --where 'media_type IN (1,3)'
+    content query --uri content://media/external/file --projection _id:_data:relative_path:_display_name:_size:datetaken:date_modified:width:height:mime_type:orientation:duration --where 'media_type IN (1,3)'
 
 Real rows (column name is `datetaken`, ms; `date_modified` s; `orientation` may be `NULL`):
 
     Row: 0 _id=1000000021, _data=/storage/emulated/0/DCIM/Camera/PXL_20250125_212305139.jpg, relative_path=DCIM/Camera/, _display_name=PXL_20250125_212305139.jpg, _size=2090207, datetaken=1737840185139, date_modified=1737840187, width=3648, height=2736, mime_type=image/jpeg, orientation=0
     Row: 1 _id=1000000023, _data=/storage/emulated/0/DCIM/PhotosEditor/PXL_20250125_175424648.MP~2.jpg, relative_path=DCIM/PhotosEditor/, _display_name=PXL_20250125_175424648.MP~2.jpg, _size=1190650, datetaken=1737840264000, date_modified=1737840466, width=2732, height=3642, mime_type=image/jpeg, orientation=NULL
 
+- `duration` (ms) exists on `content://media/external/file` (probed 2026-11-29, read-only):
+  videos e.g. `duration=3797`, `duration=15056`; images `duration=NULL` (→ `None`).
 - Empty result prints `No result found.`
 - Ids are large (`1000000021`) → u64.
 - Trashed items are not returned by default (`--where 'is_trashed=1'` → `No result found.`).
@@ -34,6 +36,12 @@ Real rows (column name is `datetaken`, ms; `date_modified` s; `orientation` may 
 ## Head / EXIF thumbnail
 `adb exec-out "head -c 131072 '<path>'"` returns raw bytes. Pixel JPEG has APP1 Exif and a
 second SOI at offset 1306 → an embedded EXIF thumbnail exists.
+
+## EXIF details (viewer metadata)
+`media_details` reads the first 256 KiB via `head -c 262144 '<path>'` (read-only) and parses
+EXIF with kamadak-exif. Pixel 8 DCIM/Camera JPEG: Make `Google`, Model `Pixel 8`, LensModel
+(`Pixel 8 front camera 2.74mm f/2.2`), FNumber, ExposureTime, ISO, FocalLength,
+FocalLengthIn35mmFilm, DateTimeOriginal + OffsetTimeOriginal and GPS (incl. altitude).
 
 ## Pull
 `adb pull -a <remote> <local>` preserves mtime (local mtime == remote `%Y`), sha256 identical.

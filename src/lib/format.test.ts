@@ -8,8 +8,8 @@ import {
 
 function e(id: number, members: number[] = [id], name = `p${id}.jpg`): Entry {
   return {
-    id, members, name, relDir: "DCIM/Camera/", kind: "photo", motion: false, raw: false,
-    day: "2026-11-28", sortMs: 0, totalSize: 1, width: 1, height: 1, orientation: 1,
+    id, members, name, relDir: "DCIM/Camera/", mime: "image/jpeg", kind: "photo", motion: false, raw: false,
+    day: "2026-11-28", sortMs: 0, totalSize: 1, width: 1, height: 1, orientation: 1, durationMs: null,
   };
 }
 

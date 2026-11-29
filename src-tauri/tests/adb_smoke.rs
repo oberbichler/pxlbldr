@@ -121,3 +121,32 @@ async fn media_thumbnail_smoke() {
     // Unknown id => error (provider prints an exception with exit code 0).
     assert!(dev.media_thumbnail(999_999_999, true).await.is_err());
 }
+
+/// media_details-style EXIF parse of the first DCIM/Camera JPEG (read-only `head`).
+#[tokio::test]
+#[ignore]
+async fn media_details_smoke() {
+    use pxlbldr_lib::details::{DETAILS_HEAD_BYTES, details_from_head};
+    let serial = std::env::var("PXLBLDR_SERIAL").expect("set PXLBLDR_SERIAL");
+    let adb = locate_adb(None).expect("adb");
+    let dev = AdbDevice::new(adb, serial);
+    let media = dev.list_media().await.expect("list_media");
+    let jpeg = media
+        .iter()
+        .find(|m| m.rel_dir == "DCIM/Camera/" && m.mime == "image/jpeg")
+        .expect("a DCIM/Camera JPEG");
+    let head = dev
+        .read_head(&jpeg.path, DETAILS_HEAD_BYTES)
+        .await
+        .expect("read_head");
+    let d = details_from_head(&head);
+    println!("{}: {d:?}", jpeg.path);
+    assert_eq!(d.make.as_deref(), Some("Google"));
+    assert!(d.model.is_some() && d.f_number.is_some() && d.taken_local.is_some());
+
+    let video = media.iter().find(|m| m.mime.starts_with("video/"));
+    if let Some(v) = video {
+        println!("video {} duration_ms={:?}", v.path, v.duration_ms);
+        assert!(v.duration_ms.is_some_and(|d| d > 0));
+    }
+}

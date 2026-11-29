@@ -1,6 +1,7 @@
 use tauri::Manager;
 
 pub mod commands;
+pub mod details;
 pub mod device;
 pub mod export;
 pub mod media;
@@ -29,6 +30,7 @@ pub fn run() {
             commands::cancel_trash,
             commands::set_adb_path,
             commands::original_path,
+            commands::media_details,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

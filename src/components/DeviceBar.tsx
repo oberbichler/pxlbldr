@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import type { DeviceInfo, Library } from "../types";
-import type { KindFilter, SourceFilter } from "../lib/layout";
 import { listDevices } from "../api";
 import { deviceLabel, errorText, libraryLine, selectionLine } from "../lib/format";
 
@@ -51,10 +50,8 @@ interface Props {
   onSerial: (serial: string) => void;
   library: Library | null;
   loading: boolean;
-  kind: KindFilter;
-  onKind: (k: KindFilter) => void;
-  source: SourceFilter;
-  onSource: (s: SourceFilter) => void;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   zoom: number;
   onZoom: (z: number) => void;
   selectedCount: number;
@@ -70,18 +67,22 @@ interface Props {
   onClearSelection: () => void;
 }
 
-const KINDS: { value: KindFilter; label: string }[] = [
-  { value: "all", label: "Alle" },
-  { value: "photo", label: "Fotos" },
-  { value: "video", label: "Videos" },
-  { value: "screenshot", label: "Screenshots" },
-];
-
 export function DeviceBar(p: Props) {
   const noSel = p.selectedCount === 0 || p.busy;
   return (
     <header className="toolbar">
       <div className="toolbar-row">
+        <button
+          type="button" className={p.sidebarOpen ? "icon-button active" : "icon-button"}
+          onClick={p.onToggleSidebar} aria-pressed={p.sidebarOpen}
+          title={p.sidebarOpen ? "Seitenleiste ausblenden" : "Seitenleiste einblenden"} aria-label="Seitenleiste"
+        >
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M7.5 3.5v13" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M4.3 6.5h1.6M4.3 9h1.6M4.3 11.5h1.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          </svg>
+        </button>
         {p.devices.length > 1 ? (
           <select
             className="device"
@@ -103,24 +104,6 @@ export function DeviceBar(p: Props) {
           {p.loading ? "Lade Mediathek …" : p.library ? libraryLine(p.library.totalCount, p.library.totalSize) : ""}
         </span>
         <span className="spacer" />
-        <div className="segmented" role="radiogroup" aria-label="Art">
-          {KINDS.map((k) => (
-            <button
-              key={k.value} type="button" role="radio" aria-checked={p.kind === k.value}
-              className={p.kind === k.value ? "active" : ""}
-              onClick={() => p.onKind(k.value)}
-            >
-              {k.label}
-            </button>
-          ))}
-        </div>
-        <select value={p.source} onChange={(e) => p.onSource(e.target.value as SourceFilter)} aria-label="Quelle">
-          <option value="all">Alle Quellen</option>
-          <option value="camera">Kamera</option>
-          <option value="whatsapp">WhatsApp</option>
-          <option value="screenshots">Screenshots</option>
-          <option value="other">Andere</option>
-        </select>
         <label className="zoom" title="Kachelgröße">
           <span aria-hidden>▫</span>
           <input

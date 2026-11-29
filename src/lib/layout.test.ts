@@ -4,9 +4,9 @@ import { buildRows, filterEntries } from "./layout";
 
 function e(id: number, day: string, over: Partial<Entry> = {}): Entry {
   return {
-    id, members: [id], name: `p${id}.jpg`, relDir: "DCIM/Camera/", kind: "photo",
+    id, members: [id], name: `p${id}.jpg`, relDir: "DCIM/Camera/", mime: "image/jpeg", kind: "photo",
     motion: false, raw: false, day, sortMs: 0, totalSize: 1, width: 1, height: 1,
-    orientation: 1, ...over,
+    orientation: 1, durationMs: null, ...over,
   };
 }
 
@@ -42,24 +42,26 @@ describe("filterEntries", () => {
     e(1, "2026-11-28"),
     e(2, "2026-11-28", { kind: "video" }),
     e(3, "2026-11-28", { kind: "screenshot", relDir: "Pictures/Screenshots/" }),
-    e(4, "2026-11-28", { relDir: "Android/media/com.whatsapp/WhatsApp/Media/" }),
+    e(4, "2026-11-28", { relDir: "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/" }),
     e(5, "2026-11-28", { relDir: "Download/" }),
+    e(6, "2026-11-28", { kind: "video", relDir: "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video/" }),
   ];
+  const none = new Set<string>();
   const ids = (x: Entry[]) => x.map((v) => v.id);
-  it("all/all keeps everything", () => {
-    expect(ids(filterEntries(list, "all", "all"))).toEqual([1, 2, 3, 4, 5]);
+  it("everything on keeps everything", () => {
+    expect(ids(filterEntries(list, { photos: true, videos: true, disabledSources: none }))).toEqual([1, 2, 3, 4, 5, 6]);
   });
-  it("filters by kind", () => {
-    expect(ids(filterEntries(list, "video", "all"))).toEqual([2]);
-    expect(ids(filterEntries(list, "screenshot", "all"))).toEqual([3]);
+  it("media toggles (screenshots are photos)", () => {
+    expect(ids(filterEntries(list, { photos: false, videos: true, disabledSources: none }))).toEqual([2, 6]);
+    expect(ids(filterEntries(list, { photos: true, videos: false, disabledSources: none }))).toEqual([1, 3, 4, 5]);
+    expect(filterEntries(list, { photos: false, videos: false, disabledSources: none })).toEqual([]);
   });
-  it("filters by source", () => {
-    expect(ids(filterEntries(list, "all", "camera"))).toEqual([1, 2]);
-    expect(ids(filterEntries(list, "all", "whatsapp"))).toEqual([4]);
-    expect(ids(filterEntries(list, "all", "screenshots"))).toEqual([3]);
-    expect(ids(filterEntries(list, "all", "other"))).toEqual([5]);
+  it("disabled sources are hidden", () => {
+    const off = new Set(["Kamera", "WhatsApp Bilder"]);
+    expect(ids(filterEntries(list, { photos: true, videos: true, disabledSources: off }))).toEqual([3, 5, 6]);
   });
-  it("combines kind and source", () => {
-    expect(ids(filterEntries(list, "photo", "camera"))).toEqual([1]);
+  it("combines media and sources", () => {
+    const off = new Set(["Kamera"]);
+    expect(ids(filterEntries(list, { photos: false, videos: true, disabledSources: off }))).toEqual([6]);
   });
 });

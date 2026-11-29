@@ -3,7 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 import type { Entry, Library } from "./types";
 import { loadLibrary, setAdbPath } from "./api";
-import { filterEntries, type KindFilter, type SourceFilter } from "./lib/layout";
+import { filterEntries } from "./lib/layout";
+import { loadPrefs, savePrefs } from "./lib/prefs";
 import { applyClick, deviceChanged, toggleDay } from "./lib/selection";
 import { pruneSelection } from "./lib/grid";
 import { addExported, exportedFor, type ExportedBySerial } from "./lib/exported";
@@ -11,6 +12,7 @@ import { deviceMessage, errorText, pickSerial } from "./lib/format";
 import { DeviceBar, useDevices } from "./components/DeviceBar";
 import { Grid, type ClickMods } from "./components/Grid";
 import { Viewer } from "./components/Viewer";
+import { Sidebar } from "./components/Sidebar";
 import { ExportFlow, type ExportMode } from "./components/ExportFlow";
 import { TrashFlow } from "./components/TrashFlow";
 
@@ -46,14 +48,17 @@ export default function App() {
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
-  const [kind, setKind] = useState<KindFilter>("all");
-  const [source, setSource] = useState<SourceFilter>("all");
+  const [prefs, setPrefs] = useState(loadPrefs);
+  useEffect(() => savePrefs(prefs), [prefs]);
+  const disabledSources = useMemo(() => new Set(prefs.disabledSources), [prefs.disabledSources]);
   const [zoom, setZoom] = useState(160);
 
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [anchor, setAnchor] = useState<number | null>(null);
   const [exportedBySerial, setExportedBySerial] = useState<ExportedBySerial>(() => new Map());
   const exported = exportedFor(exportedBySerial, readySerial);
+  /** Export folder per `serial` → entry id (last verified export in this session). */
+  const [exportDirs, setExportDirs] = useState<ReadonlyMap<string, ReadonlyMap<number, string>>>(() => new Map());
   const [viewerId, setViewerId] = useState<number | null>(null);
   const [flow, setFlow] = useState<Flow | null>(null);
 
@@ -92,7 +97,10 @@ export default function App() {
 
   const entries = library?.entries ?? EMPTY;
   const byId = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries]);
-  const visible = useMemo(() => filterEntries(entries, kind, source), [entries, kind, source]);
+  const visible = useMemo(
+    () => filterEntries(entries, { photos: prefs.photos, videos: prefs.videos, disabledSources }),
+    [entries, prefs.photos, prefs.videos, disabledSources],
+  );
   const order = useMemo(() => visible.map((e) => e.id), [visible]);
 
   // Selection only ever covers visible entries (actions must not hit hidden items).
@@ -177,8 +185,14 @@ export default function App() {
     }
   }, []);
 
-  const onExported = useCallback((serial: string, ids: number[]) => {
+  const onExported = useCallback((serial: string, ids: number[], exportDir: string) => {
     setExportedBySerial((prev) => addExported(prev, serial, ids));
+    if (ids.length === 0) return;
+    setExportDirs((prev) => {
+      const dirs = new Map(prev.get(serial) ?? []);
+      ids.forEach((id) => dirs.set(id, exportDir));
+      return new Map(prev).set(serial, dirs);
+    });
   }, []);
 
   const pickAdb = async () => {
@@ -198,7 +212,7 @@ export default function App() {
       <DeviceBar
         devices={devices} serial={serial} onSerial={setChosenSerial}
         library={library} loading={loading}
-        kind={kind} onKind={setKind} source={source} onSource={setSource}
+        sidebarOpen={prefs.sidebarOpen} onToggleSidebar={() => setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }))}
         zoom={zoom} onZoom={setZoom}
         selectedCount={selectedEntries.length} selectedSize={selectedSize}
         busy={flow !== null || !readySerial || loading} flowOpen={flow !== null}
@@ -220,16 +234,28 @@ export default function App() {
       ) : !library ? (
         <div className="status"><p className="muted">{loading ? "Lade Mediathek …" : ""}</p></div>
       ) : (
-        <Grid
-          serial={readySerial ?? ""}
-          entries={visible} byId={byId} zoom={zoom}
-          selected={selected} exported={exported}
-          onTileClick={onTileClick} onOpen={onOpen} onToggleDay={onToggleDay}
-        />
+        <div className="main">
+          {prefs.sidebarOpen && (
+            <Sidebar
+              entries={entries} visibleCount={visible.length}
+              photos={prefs.photos} videos={prefs.videos} disabledSources={disabledSources}
+              onPhotos={(photos) => setPrefs((p) => ({ ...p, photos }))}
+              onVideos={(videos) => setPrefs((p) => ({ ...p, videos }))}
+              onDisabledSources={(off) => setPrefs((p) => ({ ...p, disabledSources: [...off].sort() }))}
+            />
+          )}
+          <Grid
+            serial={readySerial ?? ""}
+            entries={visible} byId={byId} zoom={zoom}
+            selected={selected} exported={exported}
+            onTileClick={onTileClick} onOpen={onOpen} onToggleDay={onToggleDay}
+          />
+        </div>
       )}
       {viewerEntry && readySerial && (
         <Viewer
           serial={readySerial} entry={viewerEntry}
+          exported={exported.has(viewerEntry.id)} exportDir={exportDirs.get(readySerial)?.get(viewerEntry.id)}
           position={`${order.indexOf(viewerEntry.id) + 1} / ${order.length}`}
           onPrev={() => step(-1)} onNext={() => step(1)} onClose={() => setViewerId(null)}
         />
@@ -237,7 +263,7 @@ export default function App() {
       {flow?.kind === "export" && (
         <ExportFlow
           mode={flow.mode} serial={flow.serial} entries={flow.entries}
-          onExported={(ids) => onExported(flow.serial, ids)} onError={setError} onClose={closeFlow}
+          onExported={(ids, dir) => onExported(flow.serial, ids, dir)} onError={setError} onClose={closeFlow}
         />
       )}
       {flow?.kind === "trash" && (

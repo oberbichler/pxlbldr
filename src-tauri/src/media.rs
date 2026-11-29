@@ -22,6 +22,8 @@ pub struct Entry {
     pub members: Vec<u64>,
     pub name: String,
     pub rel_dir: String,
+    /// MIME type of the primary member.
+    pub mime: String,
     pub kind: MediaKind,
     pub motion: bool,
     pub raw: bool,
@@ -32,6 +34,8 @@ pub struct Entry {
     pub width: u32,
     pub height: u32,
     pub orientation: u16,
+    /// Video duration (MediaStore `duration`).
+    pub duration_ms: Option<u64>,
 }
 
 fn sort_ms(item: &RawMedia) -> i64 {
@@ -78,6 +82,7 @@ fn make_entry<Tz: TimeZone>(group: &[&RawMedia], raw: bool, tz: &Tz) -> Entry {
         members,
         name: primary.name.clone(),
         rel_dir: primary.rel_dir.clone(),
+        mime: primary.mime.clone(),
         kind,
         motion: primary.name.contains(".MP.") || primary.name.contains(".MP~"),
         raw,
@@ -87,6 +92,7 @@ fn make_entry<Tz: TimeZone>(group: &[&RawMedia], raw: bool, tz: &Tz) -> Entry {
         width: primary.width,
         height: primary.height,
         orientation: primary.orientation,
+        duration_ms: primary.duration_ms,
     }
 }
 
@@ -127,6 +133,7 @@ mod tests {
             height: 3000,
             mime: mime.into(),
             orientation: 0,
+            duration_ms: None,
         }
     }
 
@@ -215,5 +222,7 @@ mod tests {
         let v = serde_json::to_value(&e[0]).unwrap();
         assert!(v.get("totalSize").is_some() && v.get("relDir").is_some());
         assert_eq!(v["kind"], "photo");
+        assert!(v["durationMs"].is_null());
+        assert_eq!(v["mime"], "image/jpeg");
     }
 }

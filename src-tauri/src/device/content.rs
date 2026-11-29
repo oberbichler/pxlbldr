@@ -14,6 +14,7 @@ pub const MEDIA_PROJECTION: &[&str] = &[
     "height",
     "mime_type",
     "orientation",
+    "duration",
 ];
 
 /// Parse `content query` output. Keys are known and ordered, so each value is the text
@@ -100,6 +101,10 @@ fn build(v: &[&str]) -> Option<RawMedia> {
         height: num(v[8])?,
         mime: v[9].to_string(),
         orientation: num(v[10])?,
+        duration_ms: match v[11] {
+            "NULL" => None,
+            d => Some(d.parse().ok()?),
+        },
     })
 }
 
@@ -107,8 +112,8 @@ fn build(v: &[&str]) -> Option<RawMedia> {
 mod tests {
     use super::*;
 
-    const ROW1: &str = "Row: 0 _id=1234, _data=/storage/emulated/0/DCIM/Camera/PXL_20231001_123456789.jpg, relative_path=DCIM/Camera/, _display_name=PXL_20231001_123456789.jpg, _size=3456789, datetaken=1696156496000, date_modified=1696156497, width=4080, height=3072, mime_type=image/jpeg, orientation=90";
-    const TRICKY: &str = "Row: 1 _id=5, _data=/storage/emulated/0/DCIM/Camera/a, _size=5.jpg, relative_path=DCIM/Camera/, _display_name=a, _size=5.jpg, _size=10, datetaken=NULL, date_modified=3, width=NULL, height=NULL, mime_type=image/jpeg, orientation=NULL";
+    const ROW1: &str = "Row: 0 _id=1234, _data=/storage/emulated/0/DCIM/Camera/PXL_20231001_123456789.jpg, relative_path=DCIM/Camera/, _display_name=PXL_20231001_123456789.jpg, _size=3456789, datetaken=1696156496000, date_modified=1696156497, width=4080, height=3072, mime_type=image/jpeg, orientation=90, duration=NULL";
+    const TRICKY: &str = "Row: 1 _id=5, _data=/storage/emulated/0/DCIM/Camera/a, _size=5.jpg, relative_path=DCIM/Camera/, _display_name=a, _size=5.jpg, _size=10, datetaken=NULL, date_modified=3, width=NULL, height=NULL, mime_type=image/jpeg, orientation=NULL, duration=NULL";
 
     #[test]
     fn parses_normal_row() {
@@ -139,6 +144,19 @@ mod tests {
         assert_eq!(m.size, 10);
         assert_eq!(m.taken_ms, None);
         assert_eq!((m.width, m.height, m.orientation), (0, 0, 0));
+    }
+
+    #[test]
+    fn video_duration() {
+        let row = ROW1
+            .replace("mime_type=image/jpeg", "mime_type=video/mp4")
+            .replace("duration=NULL", "duration=15056");
+        assert_eq!(
+            parse_content_rows(&row).unwrap()[0].duration_ms,
+            Some(15056)
+        );
+        assert_eq!(parse_content_rows(ROW1).unwrap()[0].duration_ms, None);
+        assert!(parse_content_rows(&ROW1.replace("duration=NULL", "duration=x")).is_err());
     }
 
     #[test]

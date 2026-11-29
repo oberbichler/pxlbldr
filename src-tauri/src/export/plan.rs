@@ -79,6 +79,7 @@ mod tests {
             height: 1,
             mime: "image/jpeg".into(),
             orientation: 0,
+            duration_ms: None,
         }
     }
 

@@ -45,7 +45,7 @@ interface Props {
   serial: string;
   entries: Entry[];
   /** Verified entry ids of a finished export (for the "exportiert" badge). */
-  onExported: (verifiedEntryIds: number[]) => void;
+  onExported: (verifiedEntryIds: number[], exportDir: string) => void;
   onError: (message: string) => void;
   /** Flow finished; `trashed` = the phone library changed and must be reloaded. */
   onClose: (trashed: boolean) => void;
@@ -75,7 +75,7 @@ export function ExportFlow({ mode, serial, entries, onExported, onError, onClose
     // Listeners live until the done event (the flow is never unmounted while an export runs).
     const handleDone = (s: ExportSummary) => {
       unlisten.forEach((u) => u());
-      onExported(s.verifiedEntryIds);
+      onExported(s.verifiedEntryIds, s.exportDir);
       setStep({ kind: "summary", summary: s });
     };
 

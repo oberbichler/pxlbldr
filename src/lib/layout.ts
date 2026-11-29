@@ -1,4 +1,5 @@
 import type { Entry } from "../types";
+import { sourceGroup } from "./sources";
 
 export type Row =
   | { kind: "month"; label: string }
@@ -38,18 +39,16 @@ export function buildRows(entries: Entry[], perRow: number): Row[] {
   return rows;
 }
 
-export type KindFilter = "all" | "photo" | "video" | "screenshot";
-export type SourceFilter = "all" | "camera" | "whatsapp" | "screenshots" | "other";
-
-function sourceOf(relDir: string): Exclude<SourceFilter, "all"> {
-  if (relDir.startsWith("DCIM/")) return "camera";
-  if (relDir.includes("WhatsApp")) return "whatsapp";
-  if (relDir.includes("Screenshots")) return "screenshots";
-  return "other";
+export interface MediaFilter {
+  photos: boolean;
+  videos: boolean;
+  /** Source group names (see `sourceGroup`) whose entries are hidden. */
+  disabledSources: ReadonlySet<string>;
 }
 
-export function filterEntries(entries: Entry[], filter: KindFilter, source: SourceFilter): Entry[] {
+/** Entries visible under the sidebar toggles (screenshots count as photos). */
+export function filterEntries(entries: Entry[], f: MediaFilter): Entry[] {
   return entries.filter(
-    (e) => (filter === "all" || e.kind === filter) && (source === "all" || sourceOf(e.relDir) === source),
+    (e) => (e.kind === "video" ? f.videos : f.photos) && !f.disabledSources.has(sourceGroup(e.relDir)),
   );
 }

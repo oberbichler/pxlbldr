@@ -30,10 +30,13 @@ PXLBLDR_SERIAL=<seriennummer> cargo test -- --ignored
 
 ## Bedienung
 
-1. **Filter** in der Werkzeugleiste grenzen die Übersicht ein:
-   **Art** (Alle / Fotos / Videos / Screenshots) und **Quelle** (Alle Quellen / Kamera / WhatsApp /
-   Screenshots / Andere). Der Schieberegler ändert die Kachelgröße, **Neu laden** liest die Mediathek neu ein.
-   Aktionen wirken nur auf sichtbare (gefilterte) Elemente.
+1. **Seitenleiste** (links, über das Symbol ganz links in der Werkzeugleiste ein-/ausblendbar):
+   Unter **Medien** lassen sich **Fotos** (inkl. Screenshots) und **Videos** unabhängig ein- und ausschalten.
+   Unter **Quellen** steht jeder Ordner-Typ des Handys als eigene Zeile mit Anzahl (z. B. Kamera, WhatsApp Bilder,
+   Screenshots, Downloads, Bearbeitet …); jede Quelle ist einzeln an/aus, **Alle** / **Keine** schalten alle um.
+   Unten steht, wie viele Elemente sichtbar sind. Die Einstellungen bleiben gespeichert; neue Quellen sind
+   zunächst eingeschaltet. Der Schieberegler ändert die Kachelgröße, **Neu laden** liest die Mediathek neu ein.
+   Aktionen wirken nur auf sichtbare (gefilterte) Elemente; ausgeblendete Elemente werden abgewählt.
 2. **Auswählen** (wie in Google Fotos): **Klick** auf eine Kachel wählt sie aus bzw. wieder ab,
    **Shift+Klick** fügt den Bereich seit dem letzten Klick hinzu, **Cmd+A** = alle sichtbaren,
    **Esc** oder **✕** = Auswahl aufheben. Der runde Haken neben dem **Tag** wählt alle Elemente
@@ -41,6 +44,10 @@ PXLBLDR_SERIAL=<seriennummer> cargo test -- --ignored
    Beim Wechsel auf ein anderes Handy wird die Auswahl verworfen.
 3. **Vorschau**: **Doppelklick** auf eine Kachel oder **Leertaste** (öffnet das markierte Element).
    In der Vorschau blättern **←/→**; **Esc** oder **Leertaste** schließt sie.
+   Rechts zeigt die Vorschau die **Metadaten** in Abschnitten: **Datei** (Name, Ordner, Größe, Typ, Auflösung,
+   Dauer bei Videos), **Aufnahme** (Datum & Uhrzeit, Kamera, Objektiv, Blende, Belichtung, ISO, Brennweite –
+   aus den EXIF-Daten, nur lesend vom Handy), **Ort** (GPS-Position mit **In Karten öffnen**) und **Status**
+   (Motion Photo, RAW-Paar, in dieser Sitzung kopiert samt Export-Ordner).
 4. **Kopieren** exportiert die Auswahl in einen neuen Ordner, ohne etwas am Handy zu ändern.
    Kopierte und geprüfte Elemente bekommen das Abzeichen **„✓ Kopiert"** (nur für diese Sitzung).
 5. **Übernehmen & vom Handy löschen** kopiert und prüft die Auswahl und bietet danach an, **nur die in

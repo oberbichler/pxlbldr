@@ -183,6 +183,7 @@ pub fn media(id: u64, path: &str) -> RawMedia {
         height: 1,
         mime: "image/jpeg".into(),
         orientation: 0,
+        duration_ms: None,
     }
 }
 

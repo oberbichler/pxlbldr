@@ -18,6 +18,8 @@ export interface Entry {
   members: number[];
   name: string;
   relDir: string;
+  /** MIME type of the primary member. */
+  mime: string;
   kind: MediaKind;
   motion: boolean;
   raw: boolean;
@@ -28,6 +30,8 @@ export interface Entry {
   width: number;
   height: number;
   orientation: number;
+  /** Video duration in ms (MediaStore); `null` for images or when unknown. */
+  durationMs: number | null;
 }
 
 export interface Library {
@@ -77,4 +81,26 @@ export interface TrashReport {
 export interface TrashProgress {
   done: number;
   total: number;
+}
+
+/** EXIF capture details (`media_details`); all fields optional. */
+export interface MediaDetails {
+  make: string | null;
+  model: string | null;
+  lens: string | null;
+  fNumber: number | null;
+  /** Seconds. */
+  exposureS: number | null;
+  iso: number | null;
+  focalMm: number | null;
+  focal35mm: number | null;
+  /** Signed decimal degrees (south / west negative). */
+  lat: number | null;
+  lon: number | null;
+  /** Metres; negative below sea level. */
+  altM: number | null;
+  /** `YYYY-MM-DDTHH:MM:SS`, camera local time. */
+  takenLocal: string | null;
+  /** e.g. `+01:00`. */
+  offset: string | null;
 }

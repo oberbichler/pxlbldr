@@ -8,6 +8,7 @@
 //! - A cancelled export is never moved to the trash ("Abbruch → nichts gelöscht").
 //! - Unknown entry ids fail the whole request before anything is done on the phone.
 //! - Exports and trash runs exclude each other; only one of each at a time.
+use crate::details::{DETAILS_HEAD_BYTES, MediaDetails, details_from_head};
 use crate::device::{self, AdbDevice, Device, DeviceError, DeviceInfo, DeviceState, RawMedia};
 use crate::export::plan::{create_export_dir, plan_targets};
 use crate::export::run::{ExportReport, FileOutcome, run_export};
@@ -592,6 +593,30 @@ pub async fn original_path(
         .await
         .map_err(|e| format!("Original konnte nicht geladen werden: {e}"))?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// EXIF capture details of one item (read-only: parses the first 256 KiB of the file).
+/// Videos and files without readable EXIF yield empty details, not an error.
+#[tauri::command]
+pub async fn media_details(
+    state: State<'_, AppState>,
+    serial: String,
+    id: u64,
+) -> Result<MediaDetails, String> {
+    let session = state.session_for(&serial)?;
+    let item = session
+        .items
+        .get(&id)
+        .ok_or_else(|| format!("Unbekanntes Element {id}. Bitte Bibliothek neu laden."))?;
+    if !item.mime.starts_with("image/") {
+        return Ok(MediaDetails::default());
+    }
+    let head = session
+        .dev
+        .read_head(&item.path, DETAILS_HEAD_BYTES)
+        .await
+        .map_err(|e| device_error(&e))?;
+    Ok(details_from_head(&head))
 }
 
 // ---------------------------------------------------------------------------------------------
