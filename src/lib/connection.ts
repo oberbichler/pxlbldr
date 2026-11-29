@@ -2,8 +2,13 @@
 // load, and what the banner / sidebar indicator say. No React, no I/O.
 import type { DeviceInfo } from "../types";
 
-/** How the phone is reached; only adb (USB) for now. */
-export type Transport = "adb";
+/** How the phone is reached: adb server socket (default) or one adb process per call. */
+export type Transport = "adb-server" | "adb-cli";
+
+/** German label for the sidebar footer ("Verbunden über …"). */
+export function transportLabel(t: Transport): string {
+  return t === "adb-server" ? "adb-Dienst" : "adb";
+}
 
 /** The phone whose library is currently loaded (kept while it is disconnected). */
 export interface LoadedPhone {
@@ -138,10 +143,10 @@ export function liveSerial(view: ConnectionView): string | null {
   return view.screen === "library" && view.connected ? view.serial : null;
 }
 
-/** Sidebar footer: `Verbunden über adb · Pixel 8` / `Wartet auf Freigabe` / `Getrennt`. */
-export function indicator(view: ConnectionView, devices: DeviceInfo[], transport: Transport = "adb"): Indicator {
+/** Sidebar footer: `Verbunden über adb-Dienst · Pixel 8` / `Wartet auf Freigabe` / `Getrennt`. */
+export function indicator(view: ConnectionView, devices: DeviceInfo[], transport: Transport = "adb-cli"): Indicator {
   if (view.screen === "library") {
-    if (view.connected) return { tone: "ok", text: `Verbunden über ${transport} · ${view.label}` };
+    if (view.connected) return { tone: "ok", text: `Verbunden über ${transportLabel(transport)} · ${view.label}` };
     const cur = devices.find((d) => d.serial === view.serial);
     if (cur?.state === "unauthorized") return { tone: "wait", text: "Wartet auf Freigabe" };
     return { tone: "off", text: "Getrennt" };

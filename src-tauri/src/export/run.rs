@@ -5,7 +5,9 @@ use filetime::FileTime;
 use sha2::{Digest, Sha256};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileOutcome {
@@ -70,10 +72,15 @@ const MAX_SUFFIX: u32 = 100;
 pub const CONNECTION_LOST: &str = "Verbindung zum Handy verloren";
 /// After this many lost-connection failures in a row the run stops (no further adb calls).
 pub const MAX_CONSECUTIVE_DISCONNECTS: usize = 5;
+/// Failure reason of the file that was being copied when the user cancelled.
+pub const CANCELLED: &str = "Abgebrochen";
+/// Minimum time between two in-file byte progress events.
+const BYTE_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 fn device_reason(e: &DeviceError) -> String {
     match e {
         DeviceError::Disconnected => CONNECTION_LOST.to_string(),
+        DeviceError::Cancelled => CANCELLED.to_string(),
         other => format!("Kopieren fehlgeschlagen: {other}"),
     }
 }
@@ -163,6 +170,24 @@ fn hash_file(path: &Path, sync: bool) -> std::io::Result<(u64, String)> {
     Ok((size, hex::encode(hasher.finalize())))
 }
 
+/// Runs a device operation, giving up as soon as `cancel` is set: the future is dropped,
+/// which closes its adb connection (server backend) or kills the adb process (CLI backend).
+async fn until_cancelled<T>(
+    cancel: &AtomicBool,
+    op: impl Future<Output = Result<T, DeviceError>>,
+) -> Result<T, DeviceError> {
+    let watch = async {
+        while !cancel.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        r = op => r,
+        () = watch => Err(DeviceError::Cancelled),
+    }
+}
+
 async fn hash_file_async(path: PathBuf, sync: bool) -> std::io::Result<(u64, String)> {
     tokio::task::spawn_blocking(move || hash_file(&path, sync))
         .await
@@ -175,6 +200,8 @@ async fn export_one<D: Device>(
     f: &PlannedFile,
     info: &RemoteFileInfo,
     export_dir: &Path,
+    on_bytes: &(dyn Fn(u64) + Sync),
+    cancel: &AtomicBool,
 ) -> Result<Done, String> {
     let rel_dir = f.rel_target.parent().unwrap_or(Path::new(""));
     let name = f
@@ -199,7 +226,12 @@ async fn export_one<D: Device>(
         Err(e) => return Err(io_reason(&e)),
     }
 
-    if let Err(e) = dev.pull(&f.remote_path, &partial).await {
+    let pulled = until_cancelled(
+        cancel,
+        dev.pull_with(&f.remote_path, &partial, on_bytes, cancel),
+    )
+    .await;
+    if let Err(e) = pulled {
         remove_quiet(&partial);
         return Err(device_reason(&e));
     }
@@ -311,13 +343,39 @@ fn append_manifest(
     sync_file(manifest)
 }
 
+/// Exports `files` into `export_dir`. `on_progress` gets an event at the start, after every
+/// file and — at most every 100 ms — while a file is being copied (`bytes_done` then
+/// includes the bytes of the current file so far). Cancelling stops before the next file, or
+/// aborts the current copy: that file is reported `Failed` (`CANCELLED`), its partial removed.
 pub async fn run_export<D: Device>(
     dev: &D,
     files: Vec<PlannedFile>,
     export_dir: &Path,
     cancel: &AtomicBool,
-    mut on_progress: impl FnMut(Progress),
+    on_progress: impl FnMut(Progress) + Send,
 ) -> ExportReport {
+    run_export_with(
+        dev,
+        files,
+        export_dir,
+        cancel,
+        BYTE_PROGRESS_INTERVAL,
+        on_progress,
+    )
+    .await
+}
+
+async fn run_export_with<D: Device>(
+    dev: &D,
+    files: Vec<PlannedFile>,
+    export_dir: &Path,
+    cancel: &AtomicBool,
+    byte_interval: Duration,
+    on_progress: impl FnMut(Progress) + Send,
+) -> ExportReport {
+    // Shared with the in-file byte callback (which must be `Fn + Sync`).
+    let on_progress = Mutex::new(on_progress);
+    let emit = |p: Progress| (on_progress.lock().unwrap_or_else(|e| e.into_inner()))(p);
     let mut report = ExportReport {
         export_id: export_dir
             .file_name()
@@ -337,7 +395,7 @@ pub async fn run_export<D: Device>(
         bytes_total: files.iter().map(|f| f.size).sum(),
         current: String::new(),
     };
-    on_progress(progress.clone());
+    emit(progress.clone());
 
     let manifest_partial = export_dir.join(MANIFEST_PARTIAL);
     let mut manifest = match std::fs::OpenOptions::new()
@@ -383,11 +441,27 @@ pub async fn run_export<D: Device>(
             progress.bytes_done += f.size;
             continue;
         }
-        let outcome = match dev.stat_hash(&f.remote_path).await {
+        let base = progress.bytes_done;
+        let last_emit = Mutex::new(Instant::now());
+        let on_bytes = |n: u64| {
+            {
+                let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                if last.elapsed() < byte_interval {
+                    return;
+                }
+                *last = Instant::now();
+            }
+            emit(Progress {
+                bytes_done: base + n.min(f.size),
+                current: f.remote_path.clone(),
+                ..progress.clone()
+            });
+        };
+        let outcome = match until_cancelled(cancel, dev.stat_hash(&f.remote_path)).await {
             Err(e) => FileOutcome::Failed {
                 reason: device_reason(&e),
             },
-            Ok(info) => match export_one(dev, f, &info, export_dir).await {
+            Ok(info) => match export_one(dev, f, &info, export_dir, &on_bytes, cancel).await {
                 Err(reason) => FileOutcome::Failed { reason },
                 Ok(done) => match append_manifest(&mut manifest, f, &done, &info) {
                     Ok(()) => FileOutcome::Verified {
@@ -402,6 +476,7 @@ pub async fn run_export<D: Device>(
                 },
             },
         };
+        let aborted = matches!(&outcome, FileOutcome::Failed { reason } if reason == CANCELLED);
         match &outcome {
             FileOutcome::Failed { reason } if reason == CONNECTION_LOST => disconnects += 1,
             _ => disconnects = 0,
@@ -410,10 +485,14 @@ pub async fn run_export<D: Device>(
         progress.done += 1;
         progress.bytes_done += f.size;
         progress.current = f.remote_path.clone();
-        on_progress(progress.clone());
+        emit(progress.clone());
+        if aborted {
+            report.cancelled = true;
+            break;
+        }
     }
     if report.connection_lost {
-        on_progress(progress.clone());
+        emit(progress.clone());
     }
 
     drop(manifest);
@@ -674,6 +753,126 @@ mod tests {
         assert_eq!(manifest_lines(&dir).len(), 1);
         assert!(!dir.join("manifest.jsonl.partial").exists());
         assert!(!dir.join("2026/2026-11-29/IMG_2.jpg").exists());
+        assert!(partials(&dir).is_empty());
+    }
+
+    #[tokio::test]
+    async fn byte_progress_within_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = setup();
+        let cancel = AtomicBool::new(false);
+        let mut progress = Vec::new();
+        let r = run_export_with(&d, plans, &dir, &cancel, Duration::ZERO, |p| {
+            progress.push(p)
+        })
+        .await;
+        assert!(
+            r.results
+                .iter()
+                .all(|(_, o)| matches!(o, FileOutcome::Verified { .. }))
+        );
+        let bytes: Vec<u64> = progress.iter().map(|p| p.bytes_done).collect();
+        // Monotonic, and intermediate values inside the first file are reported.
+        assert!(bytes.windows(2).all(|w| w[0] <= w[1]), "{bytes:?}");
+        let chunk = crate::device::fake::PULL_CHUNK as u64;
+        assert!(bytes.contains(&chunk), "{bytes:?}");
+        assert!(bytes.contains(&(10_000 + 2 * chunk)), "{bytes:?}");
+        let mid = progress.iter().find(|p| p.bytes_done == chunk).unwrap();
+        assert_eq!(mid.done, 0);
+        assert_eq!(mid.current, "DCIM/Camera/IMG_1.jpg");
+        assert_eq!(progress.last().unwrap().bytes_done, 30_000);
+    }
+
+    #[tokio::test]
+    async fn cancel_mid_file_aborts_copy_and_removes_partial() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = setup();
+        let cancel = AtomicBool::new(false);
+        let mut progress = Vec::new();
+        // Cancel while the second file is half copied.
+        let r = run_export_with(&d, plans, &dir, &cancel, Duration::ZERO, |p| {
+            if p.bytes_done >= 15_000 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            progress.push(p);
+        })
+        .await;
+        assert!(r.cancelled);
+        assert_eq!(r.results.len(), 2);
+        assert!(matches!(r.results[0].1, FileOutcome::Verified { .. }));
+        assert_eq!(
+            r.results[1],
+            (
+                2,
+                FileOutcome::Failed {
+                    reason: CANCELLED.to_string()
+                }
+            )
+        );
+        assert!(partials(&dir).is_empty());
+        assert!(!dir.join("2026/2026-11-29/IMG_2.jpg").exists());
+        assert!(!dir.join("2026/2026-11-29/IMG_3.jpg").exists());
+        assert!(r.manifest_finalized);
+        assert_eq!(manifest_lines(&dir).len(), 1);
+        // The copy stopped right after the chunk that crossed 15 000 bytes.
+        let max_mid = progress
+            .iter()
+            .filter(|p| p.done == 1)
+            .map(|p| p.bytes_done)
+            .max()
+            .unwrap();
+        assert_eq!(max_mid, 15_000);
+        assert_eq!(progress.last().unwrap().done, 2);
+    }
+
+    /// A transport without streaming (default `pull_with`) is still interrupted on cancel.
+    #[tokio::test]
+    async fn cancel_interrupts_a_blocking_device_call() {
+        struct Slow(FakeDevice);
+        impl Device for Slow {
+            async fn list_media(&self) -> Result<Vec<crate::device::RawMedia>, DeviceError> {
+                self.0.list_media().await
+            }
+            async fn read_head(&self, p: &str, m: usize) -> Result<Vec<u8>, DeviceError> {
+                self.0.read_head(p, m).await
+            }
+            async fn pull(&self, p: &str, l: &Path) -> Result<(), DeviceError> {
+                std::fs::write(l, b"partial")?;
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                self.0.pull(p, l).await
+            }
+            async fn stat_hash(&self, p: &str) -> Result<RemoteFileInfo, DeviceError> {
+                self.0.stat_hash(p).await
+            }
+            async fn media_thumbnail(&self, id: u64, v: bool) -> Result<Vec<u8>, DeviceError> {
+                self.0.media_thumbnail(id, v).await
+            }
+            async fn trash(&self, id: u64) -> Result<(), DeviceError> {
+                self.0.trash(id).await
+            }
+            async fn is_trashed(&self, id: u64) -> Result<bool, DeviceError> {
+                self.0.is_trashed(id).await
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = setup();
+        let d = Slow(d);
+        let cancel = AtomicBool::new(false);
+        let r = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(run_export(&d, plans, &dir, &cancel, |_| {}), async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                cancel.store(true, Ordering::SeqCst);
+            })
+            .0
+        })
+        .await
+        .expect("cancel must interrupt the pull");
+        assert!(r.cancelled);
+        assert_eq!(r.results.len(), 1);
+        assert!(matches!(&r.results[0].1, FileOutcome::Failed { reason } if reason == CANCELLED));
         assert!(partials(&dir).is_empty());
     }
 

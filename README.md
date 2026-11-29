@@ -15,8 +15,8 @@ anschließend in den Android-Papierkorb verschiebt (30 Tage wiederherstellbar, n
 
 ## Verbindung
 
-- Die App fragt alle 2 s `adb devices -l` ab; erst **zwei fehlgeschlagene Abfragen in Folge** gelten als
-  Fehler (ein kurzer adb-Aussetzer trennt nichts).
+- Die App fragt alle 2 s die Geräteliste beim adb-Dienst ab (wie `adb devices -l`); erst **zwei
+  fehlgeschlagene Abfragen in Folge** gelten als Fehler (ein kurzer adb-Aussetzer trennt nichts).
 - **Kein bereites Handy**: Ein Verbindungsbildschirm zeigt den Live-Status („Suche nach Handy …“) und die
   vier Schritte (Entwickleroptionen aktivieren → USB-Debugging einschalten → per USB-Kabel verbinden →
   „USB-Debugging zulassen“ bestätigen, am besten „Immer von diesem Computer zulassen“).
@@ -37,8 +37,23 @@ anschließend in den Android-Papierkorb verschiebt (30 Tage wiederherstellbar, n
   geöffnet, solange eine Mediathek geladen ist – es erscheint als „Zu <Modell> wechseln“ im Hinweis bzw. in
   „Wechseln ▾“. Löschbefehle prüfen die Verbindung ohnehin unmittelbar vorher selbst; ein laufender Export
   beendet sich nach mehreren Verbindungsabbrüchen in Folge und zeigt sein Ergebnis wie gewohnt.
-- Unten in der Seitenleiste: **● Verbunden über adb · <Modell>** (grün), **Wartet auf Freigabe** (gelb),
+- Unten in der Seitenleiste: **● Verbunden über adb-Dienst · <Modell>** (grün; „über adb“, wenn das
+  `adb`-Programm als Ausweichweg genutzt wird), **Wartet auf Freigabe** (gelb),
   **Getrennt** (grau).
+
+## Technik
+
+- **Verbindung zum Handy**: Die App spricht direkt mit dem adb-Dienst (adb-Server, `localhost:5037`)
+  über dessen Socket-Protokoll – ohne für jeden Zugriff ein `adb`-Programm zu starten. Läuft der Dienst
+  nicht, wird er einmal mit `adb start-server` gestartet. Ist er trotzdem nicht erreichbar, nutzt die App
+  wie bisher das `adb`-Programm. Die Seitenleiste zeigt „Verbunden über adb-Dienst“ bzw. „über adb“.
+- **Dieselben Befehle auf beiden Wegen**: `content query` (Mediathek), `stat` + `sha256sum` (Prüfsumme auf
+  dem Handy), `head -c` (EXIF), `content read` (Vorschaubilder), Datei-Übertragung per adb-sync (wie
+  `adb pull -a`, Änderungszeit bleibt erhalten). Einziger Schreibzugriff bleibt
+  `content update … --bind is_trashed:i:1` (Papierkorb).
+- **Export-Fortschritt** zählt auch innerhalb großer Dateien mit; **Abbrechen** stoppt auch eine laufende
+  Übertragung sofort (die Datei gilt als „Abgebrochen“, die Teildatei wird entfernt, nichts wird gelöscht).
+- Details und Messwerte: `docs/device-notes.md`.
 
 ## Entwicklung
 

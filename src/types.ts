@@ -40,6 +40,8 @@ export interface Library {
   totalCount: number;
   /** Sum of all file sizes in bytes. */
   totalSize: number;
+  /** How the phone was reached (adb server socket or adb CLI fallback). */
+  transport: "adb-server" | "adb-cli";
 }
 
 export interface Progress {

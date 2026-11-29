@@ -3,15 +3,21 @@
 #![allow(dead_code)]
 
 pub mod adb;
+pub mod backend;
+pub(crate) mod common;
 pub mod content;
 #[cfg(test)]
 pub mod fake;
+pub mod server;
 
 pub use adb::{AdbDevice, list_devices, locate_adb, parse_devices};
+pub use backend::{AnyDevice, Backend};
 pub use content::{MEDIA_PROJECTION, parse_content_rows};
+pub use server::AdbServerDevice;
 
 use std::future::Future;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DeviceInfo {
@@ -76,6 +82,9 @@ pub enum DeviceError {
     Command(String),
     #[error("parse error: {0}")]
     Parse(String),
+    /// The caller's cancel flag was set while the operation ran (see `Device::pull_with`).
+    #[error("cancelled")]
+    Cancelled,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -97,6 +106,28 @@ pub trait Device: Send + Sync {
         path: &str,
         local: &Path,
     ) -> impl Future<Output = Result<(), DeviceError>> + Send;
+    /// `pull` with byte progress and cancellation. `on_bytes` receives the number of bytes
+    /// written to `local` so far; when `cancel` becomes true the transfer stops with
+    /// `DeviceError::Cancelled` (the partial file is left for the caller to remove).
+    ///
+    /// The default (for backends that cannot stream) is a plain `pull`: no intermediate
+    /// progress, cancellation only before the transfer starts.
+    fn pull_with(
+        &self,
+        path: &str,
+        local: &Path,
+        on_bytes: &(dyn Fn(u64) + Sync),
+        cancel: &AtomicBool,
+    ) -> impl Future<Output = Result<(), DeviceError>> + Send {
+        let _ = on_bytes;
+        let cancelled = cancel.load(std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if cancelled {
+                return Err(DeviceError::Cancelled);
+            }
+            self.pull(path, local).await
+        }
+    }
     fn stat_hash(
         &self,
         path: &str,

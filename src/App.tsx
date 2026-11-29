@@ -249,7 +249,7 @@ export default function App() {
   };
 
   const viewerEntry = viewerId !== null ? byId.get(viewerId) : undefined;
-  const ind = indicator(view, devices);
+  const ind = indicator(view, devices, library?.transport);
   const switchTo = (serial: string) => {
     if (flow) return; // existing rule: no switching while an export/trash dialog is open
     setChosenSerial(serial);

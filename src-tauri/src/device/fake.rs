@@ -3,8 +3,13 @@
 use super::{Device, DeviceError, RawMedia, RemoteFileInfo};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// `pull_with` writes (and reports progress) in pieces of this size.
+pub const PULL_CHUNK: usize = 1000;
 
 #[derive(Default)]
 struct State {
@@ -111,6 +116,22 @@ impl Device for FakeDevice {
     }
 
     async fn pull(&self, path: &str, local: &Path) -> Result<(), DeviceError> {
+        self.pull_with(path, local, &|_| {}, &AtomicBool::new(false))
+            .await
+    }
+
+    /// Writes in `PULL_CHUNK`-byte pieces, reporting progress after each and stopping with
+    /// `Cancelled` (partial file left behind) once `cancel` is set.
+    async fn pull_with(
+        &self,
+        path: &str,
+        local: &Path,
+        on_bytes: &(dyn Fn(u64) + Sync),
+        cancel: &AtomicBool,
+    ) -> Result<(), DeviceError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(DeviceError::Cancelled);
+        }
         let (mut bytes, mtime) = self.get(path)?;
         let (corrupt, fail) = {
             let st = self.st();
@@ -124,7 +145,17 @@ impl Device for FakeDevice {
             let i = bytes.len() / 2;
             bytes[i] ^= 0xFF;
         }
-        std::fs::write(local, &bytes)?;
+        let mut f = std::fs::File::create(local)?;
+        let mut written = 0u64;
+        for chunk in bytes.chunks(PULL_CHUNK) {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(DeviceError::Cancelled);
+            }
+            f.write_all(chunk)?;
+            written += chunk.len() as u64;
+            on_bytes(written);
+        }
+        drop(f);
         // Deliberately wrong mtime (real `pull -a` preserves it): tests must prove that
         // run_export itself sets the remote mtime instead of relying on the transport.
         filetime::set_file_mtime(local, filetime::FileTime::from_unix_time(mtime - 1000, 0))?;

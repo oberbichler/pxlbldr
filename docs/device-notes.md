@@ -58,3 +58,44 @@ FocalLengthIn35mmFilm, DateTimeOriginal + OffsetTimeOriginal and GPS (incl. alti
   `No result found.` (row hidden ⇒ trashed or gone). Combined with the fact that the only
   write we ever issue is the `is_trashed:i:1` update, this confirms the move to trash.
 - Registering a pushed file: `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/…`.
+
+## adb server socket (stage 1) — probed 2026-11-29, read-only
+The app talks to the adb **server** directly (`127.0.0.1:5037`, `ANDROID_ADB_SERVER_PORT`
+respected) instead of spawning `adb` per call (`src-tauri/src/device/server.rs`). The CLI
+backend (`AdbDevice`) remains as fallback when the socket cannot be reached even after one
+`adb start-server`. Both run the SAME device commands (`device/common.rs`) with the same checks.
+
+- Framing: request = 4 hex digits length + payload; reply `OKAY` or `FAIL` + 4 hex + message.
+  `FAIL` messages are classified like CLI stderr: `device 'X' not found`, `device offline`,
+  `no devices/emulators found` ⇒ Disconnected; `device unauthorized …` ⇒ Command.
+- `host:version` → `0029` (41); `host:devices-l` → same text as `adb devices -l`.
+- `host-serial:0A1B2C3D4E5F6G:features` → `shell_v2,cmd,stat_v2,ls_v2,…,sendrecv_v2,…`.
+- `host:transport:<serial>` then on the same connection:
+  - `shell,v2,raw:<cmd>` = `adb shell -T`: packets `[id u8][len u32 LE][data]`, 1 stdout,
+    2 stderr, 3 exit (we send 4 = close-stdin right away, like the CLI with stdin at EOF).
+    No exit packet before EOF ⇒ Disconnected. Without `shell_v2`: `shell:` (merged output, no
+    exit code).
+  - `content read` for an unknown thumbnail id prints the Java exception on **stderr** (exit 0);
+    `exec-out` merged it into stdout. The server backend appends stderr when stdout is not a JPEG,
+    so the error message is identical (`Error while accessing provider:media`).
+  - `sync:` + `STA2` (72-byte reply: error, dev, ino, mode, nlink, uid, gid, size u64, atime,
+    mtime, ctime; errno 2 ⇒ "failed to stat remote object '…': No such file or directory"),
+    `RECV` → `DATA` (≤ 64 KiB) … `DONE` / `FAIL`, then `QUIT`. Local file is truncated and
+    written, atime+mtime set to the remote mtime (like `pull -a`). Progress after every chunk;
+    cancel stops between chunks (verified on the phone: 8.4 MB video cancelled after 1 MiB).
+- Paths with spaces need no quoting in sync (raw bytes); shell commands are quoted with
+  `shell_quote` exactly as before.
+
+Measured (Pixel 8, USB, debug build, `speed_comparison` smoke test):
+
+| operation                         | adb CLI      | adb server   | speedup |
+|-----------------------------------|--------------|--------------|---------|
+| 50× `stat_hash` (2 MB JPEG)       | 184 ms/call  | 153 ms/call  | 1.21×   |
+| 50× `read_head` 64 KiB            | 122 ms/call  | 95 ms/call   | 1.29×   |
+| 50× `is_trashed` (`content query`)| 1.34 s/call  | 1.31 s/call  | 1.02×   |
+| `list_media` (8261 items)         | 2.08 s       | 2.10 s       | 1.0×    |
+| pull 98.7 MB                      | 40.5 MB/s    | 39.2 MB/s    | 1.0×    |
+
+The saving is the ~30 ms process spawn per call; everything else is device-side
+(`content` starts an app_process JVM ≈ 1.3 s; sha256sum; USB bandwidth). The real gains are
+byte progress inside large files and immediate cancel.

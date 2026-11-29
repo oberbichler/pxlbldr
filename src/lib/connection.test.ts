@@ -27,6 +27,8 @@ describe("connectionView", () => {
     expect(v).toMatchObject({ screen: "library", serial: "A", label: "Pixel A", connected: true, banner: null });
     expect(liveSerial(v)).toBe("A");
     expect(indicator(v, devices)).toEqual({ tone: "ok", text: "Verbunden über adb · Pixel A" });
+    expect(indicator(v, devices, "adb-cli").text).toBe("Verbunden über adb · Pixel A");
+    expect(indicator(v, devices, "adb-server").text).toBe("Verbunden über adb-Dienst · Pixel A");
   });
 
   it("one unauthorized device: waiting", () => {

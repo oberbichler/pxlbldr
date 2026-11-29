@@ -9,7 +9,7 @@
 //! - Unknown entry ids fail the whole request before anything is done on the phone.
 //! - Exports and trash runs exclude each other; only one of each at a time.
 use crate::details::{DETAILS_HEAD_BYTES, MediaDetails, details_from_head};
-use crate::device::{self, AdbDevice, Device, DeviceError, DeviceInfo, DeviceState, RawMedia};
+use crate::device::{AnyDevice, Backend, Device, DeviceError, DeviceInfo, DeviceState, RawMedia};
 use crate::export::plan::{create_export_dir, plan_targets};
 use crate::export::run::{ExportReport, FileOutcome, run_export};
 use crate::media::{Entry, build_entries, local_day};
@@ -47,6 +47,7 @@ pub fn device_error(e: &DeviceError) -> String {
         DeviceError::Disconnected => "Das Handy ist nicht mehr verbunden.".to_string(),
         DeviceError::Command(s) => format!("adb-Befehl fehlgeschlagen: {s}"),
         DeviceError::Parse(s) => format!("Antwort des Handys nicht lesbar: {s}"),
+        DeviceError::Cancelled => "Abgebrochen".to_string(),
         DeviceError::Io(e) => format!("Ein-/Ausgabefehler: {e}"),
     }
 }
@@ -68,6 +69,8 @@ pub struct Library {
     pub total_count: usize,
     /// Sum of all file sizes in bytes.
     pub total_size: u64,
+    /// How the phone was reached: `"adb-server"` (socket) or `"adb-cli"` (fallback).
+    pub transport: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -277,9 +280,9 @@ pub async fn trash_export_with<D: Device>(
 /// The last loaded library for one device.
 struct Session {
     serial: String,
-    adb: PathBuf,
-    dev: Arc<AdbDevice>,
-    thumbs: Arc<ThumbService<AdbDevice>>,
+    backend: Backend,
+    dev: Arc<AnyDevice>,
+    thumbs: Arc<ThumbService<AnyDevice>>,
     items: HashMap<u64, RawMedia>,
     entries: Vec<Entry>,
 }
@@ -337,9 +340,12 @@ impl AppState {
         }
     }
 
-    fn adb(&self) -> Result<PathBuf, String> {
+    /// adb server socket if reachable (started if needed), else the adb CLI.
+    async fn backend(&self) -> Result<Backend, String> {
         let custom = lock(&self.adb_override).clone();
-        device::locate_adb(custom.as_deref()).map_err(|e| device_error(&e))
+        Backend::detect(custom.as_deref())
+            .await
+            .map_err(|e| device_error(&e))
     }
 
     fn session(&self) -> Option<Arc<Session>> {
@@ -382,21 +388,19 @@ impl<R: Runtime> Drop for RunningGuard<R> {
 
 #[tauri::command]
 pub async fn list_devices(state: State<'_, AppState>) -> Result<Vec<DeviceInfo>, String> {
-    let adb = state.adb()?;
-    device::list_devices(&adb)
-        .await
-        .map_err(|e| device_error(&e))
+    let backend = state.backend().await?;
+    backend.list_devices().await.map_err(|e| device_error(&e))
 }
 
 #[tauri::command]
 pub async fn load_library(state: State<'_, AppState>, serial: String) -> Result<Library, String> {
-    let adb = state.adb()?;
-    let dev = Arc::new(AdbDevice::new(adb.clone(), serial.clone()));
+    let backend = state.backend().await?;
+    let dev = Arc::new(backend.device(&serial));
     let items = dev.list_media().await.map_err(|e| device_error(&e))?;
     let entries = build_entries(&items, &Local);
     let total_size = items.iter().map(|m| m.size).sum();
     let thumbs = match state.session() {
-        Some(prev) if prev.serial == serial && prev.adb == adb => prev.thumbs.clone(),
+        Some(prev) if prev.serial == serial && prev.backend == backend => prev.thumbs.clone(),
         _ => Arc::new(ThumbService::new(
             dev.clone(),
             serial.clone(),
@@ -407,10 +411,11 @@ pub async fn load_library(state: State<'_, AppState>, serial: String) -> Result<
         total_count: entries.len(),
         total_size,
         entries: entries.clone(),
+        transport: backend.name(),
     };
     *lock(&state.session) = Some(Arc::new(Session {
         serial,
-        adb,
+        backend,
         dev,
         thumbs,
         items: items.into_iter().map(|m| (m.id, m)).collect(),
@@ -511,17 +516,15 @@ pub async fn trash_export(
     export_id: String,
 ) -> Result<TrashReport, String> {
     let guard = state.begin_trash()?;
-    let adb = state.adb()?;
-    let devices = device::list_devices(&adb)
-        .await
-        .map_err(|e| device_error(&e));
+    let backend = state.backend().await?;
+    let devices = backend.list_devices().await.map_err(|e| device_error(&e));
     let current = state.session().map(|s| s.serial.clone());
     trash_export_with(
         &state.exports,
         &export_id,
         devices,
         current.as_deref(),
-        |serial| Arc::new(AdbDevice::new(adb.clone(), serial)),
+        |serial| Arc::new(backend.device(serial)),
         &guard.cancel,
         |p| {
             let _ = app.emit(EVENT_TRASH_PROGRESS, &p);
@@ -538,10 +541,8 @@ pub async fn trash_entries(
     entry_ids: Vec<u64>,
 ) -> Result<TrashReport, String> {
     let guard = state.begin_trash()?;
-    let adb = state.adb()?;
-    let devices = device::list_devices(&adb)
-        .await
-        .map_err(|e| device_error(&e))?;
+    let backend = state.backend().await?;
+    let devices = backend.list_devices().await.map_err(|e| device_error(&e))?;
     let session = state.session().ok_or_else(|| NO_LIBRARY.to_string())?;
     let members = plan_trash_entries(
         &devices,
@@ -948,9 +949,11 @@ mod tests {
             entries: vec![],
             total_count: 0,
             total_size: 5,
+            transport: "adb-server",
         })
         .unwrap();
         assert_eq!(lib["totalSize"], 5);
+        assert_eq!(lib["transport"], "adb-server");
         assert!(lib.get("totalCount").is_some());
     }
 
@@ -1002,7 +1005,7 @@ mod tests {
         d: &FakeDevice,
         ids: &[u64],
         cancel: &AtomicBool,
-        on_progress: impl FnMut(Progress),
+        on_progress: impl FnMut(Progress) + Send,
     ) -> (Mutex<HashMap<String, StoredExport>>, tempfile::TempDir) {
         let (entries, items) = library(d).await;
         let sel = select_entries(&entries, ids).unwrap();
