@@ -4,7 +4,7 @@ import "./App.css";
 import type { Entry, Library } from "./types";
 import { loadLibrary, setAdbPath } from "./api";
 import { filterEntries } from "./lib/layout";
-import { loadPrefs, savePrefs } from "./lib/prefs";
+import { clampSidebarWidth, loadPrefs, savePrefs } from "./lib/prefs";
 import { applyClick, deviceChanged, toggleDay } from "./lib/selection";
 import { isControl, isTextEntry } from "./lib/keys";
 import { nextAfterRemoval } from "./lib/viewer";
@@ -20,6 +20,7 @@ import { ConnectScreen } from "./components/ConnectScreen";
 import { Grid, type ClickMods } from "./components/Grid";
 import { Viewer } from "./components/Viewer";
 import { Sidebar } from "./components/Sidebar";
+import { ResizeHandle } from "./components/ResizeHandle";
 import { ExportFlow, type ExportMode } from "./components/ExportFlow";
 import { TrashFlow } from "./components/TrashFlow";
 
@@ -310,7 +311,9 @@ export default function App() {
       ) : (
         <div className={connected ? "main" : "main dimmed"}>
           {prefs.sidebarOpen && (
+            <>
             <Sidebar
+              width={prefs.sidebarWidth}
               serial={libSerial} deviceName={view.label} devices={devices}
               switchLocked={flow !== null} onSwitch={switchTo} indicator={ind}
               entries={entries} visibleCount={visible.length}
@@ -319,6 +322,11 @@ export default function App() {
               onVideos={(videos) => setPrefs((p) => ({ ...p, videos }))}
               onDisabledSources={(off) => setPrefs((p) => ({ ...p, disabledSources: [...off].sort() }))}
             />
+            <ResizeHandle
+              width={prefs.sidebarWidth}
+              onWidth={(w) => setPrefs((p) => ({ ...p, sidebarWidth: clampSidebarWidth(w) }))}
+            />
+            </>
           )}
           <Grid
             serial={libSerial}

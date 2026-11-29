@@ -7,6 +7,7 @@ import { formatCount } from "../lib/format";
 import { Check } from "./Check";
 
 interface Props {
+  width: number;
   /** Phone whose library is shown. */
   serial: string;
   deviceName: string;
@@ -42,7 +43,7 @@ export function Sidebar(p: Props) {
   const allOff = sources.every((s) => p.disabledSources.has(s.name));
 
   return (
-    <nav className="sidebar" aria-label="Filter">
+    <nav className="sidebar" aria-label="Filter" style={{ width: p.width }}>
       <DeviceMenu
         serial={p.serial} name={p.deviceName} devices={p.devices} locked={p.switchLocked}
         tone={p.indicator.tone} onSwitch={p.onSwitch}
