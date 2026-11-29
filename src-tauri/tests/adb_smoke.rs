@@ -1,0 +1,76 @@
+//! READ-ONLY smoke test against a real phone. Never writes to the device (no `trash`).
+//! Run: `PXLBLDR_SERIAL=<serial> cargo test --test adb_smoke -- --ignored --nocapture`
+use pxlbldr_lib::device::{AdbDevice, Device, RawMedia, list_devices, locate_adb};
+use sha2::{Digest, Sha256};
+
+async fn check_pull(dev: &AdbDevice, m: &RawMedia, dir: &std::path::Path) {
+    let info = dev.stat_hash(&m.path).await.expect("stat_hash");
+    assert_eq!(info.size, m.size, "size vs MediaStore for {}", m.path);
+    let local = dir.join(format!("{}-{}", m.id, m.name));
+    dev.pull(&m.path, &local).await.expect("pull");
+    let bytes = std::fs::read(&local).unwrap();
+    assert_eq!(bytes.len() as u64, info.size);
+    assert_eq!(
+        hex::encode(Sha256::digest(&bytes)),
+        info.sha256,
+        "{}",
+        m.path
+    );
+    let mtime =
+        filetime::FileTime::from_last_modification_time(&std::fs::metadata(&local).unwrap());
+    assert_eq!(
+        mtime.unix_seconds(),
+        info.mtime_s,
+        "pull -a preserves mtime"
+    );
+    println!(
+        "ok {} size={} mtime={} sha256={}",
+        m.path, info.size, info.mtime_s, info.sha256
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn adb_smoke() {
+    let serial = std::env::var("PXLBLDR_SERIAL").expect("set PXLBLDR_SERIAL");
+    let adb = locate_adb(None).expect("adb");
+    let devs = list_devices(&adb).await.expect("list_devices");
+    println!("devices: {devs:?}");
+    assert!(devs.iter().any(|d| d.serial == serial));
+    let dev = AdbDevice::new(adb, serial);
+
+    let media = dev.list_media().await.expect("list_media");
+    println!("list_media: {} items", media.len());
+    assert!(!media.is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let first = &media[0];
+    check_pull(&dev, first, dir.path()).await;
+    let spaced = media
+        .iter()
+        .find(|m| m.path.contains(' ') && m.mime == "image/jpeg")
+        .expect("an item whose path contains a space");
+    check_pull(&dev, spaced, dir.path()).await;
+
+    let jpeg = media.iter().find(|m| m.mime == "image/jpeg").unwrap();
+    let head = dev.read_head(&jpeg.path, 131072).await.expect("read_head");
+    assert!(head.starts_with(&[0xFF, 0xD8]), "{}", jpeg.path);
+    assert_eq!(head.len() as u64, jpeg.size.min(131072));
+    println!(
+        "read_head {}: {} bytes, starts FF D8",
+        jpeg.path,
+        head.len()
+    );
+
+    // is_trashed is a read-only query: an existing row is not trashed.
+    assert!(!dev.is_trashed(first.id).await.expect("is_trashed"));
+    // Bogus id: no row ⇒ reported as trashed/gone.
+    assert!(dev.is_trashed(1).await.expect("is_trashed bogus"));
+
+    // Disconnected classification with a non-existent serial.
+    let ghost = AdbDevice::new(dev.adb.clone(), "NOPE-NOT-A-SERIAL");
+    assert!(matches!(
+        ghost.list_media().await,
+        Err(pxlbldr_lib::device::DeviceError::Disconnected)
+    ));
+}

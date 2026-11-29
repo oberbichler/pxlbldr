@@ -7,7 +7,7 @@ pub mod content;
 #[cfg(test)]
 pub mod fake;
 
-pub use adb::{locate_adb, parse_devices};
+pub use adb::{AdbDevice, list_devices, locate_adb, parse_devices};
 pub use content::{MEDIA_PROJECTION, parse_content_rows};
 
 use std::future::Future;
