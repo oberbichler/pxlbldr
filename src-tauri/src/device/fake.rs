@@ -100,7 +100,9 @@ impl Device for FakeDevice {
             bytes[i] ^= 0xFF;
         }
         std::fs::write(local, &bytes)?;
-        filetime::set_file_mtime(local, filetime::FileTime::from_unix_time(mtime, 0))?;
+        // Deliberately wrong mtime (real `pull -a` preserves it): tests must prove that
+        // run_export itself sets the remote mtime instead of relying on the transport.
+        filetime::set_file_mtime(local, filetime::FileTime::from_unix_time(mtime - 1000, 0))?;
         Ok(())
     }
 

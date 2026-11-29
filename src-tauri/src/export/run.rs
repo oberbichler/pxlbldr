@@ -25,6 +25,8 @@ pub struct ExportReport {
     pub export_dir: PathBuf,
     pub results: Vec<(u64, FileOutcome)>,
     pub cancelled: bool,
+    /// True when `manifest.jsonl` was put in place (and its directory synced) at the end.
+    pub manifest_finalized: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,8 +118,20 @@ async fn export_one<D: Device>(
         .ok_or_else(|| "Kopieren fehlgeschlagen: ungültiger Dateiname".to_string())?;
     let dir = export_dir.join(rel_dir);
     std::fs::create_dir_all(&dir).map_err(|e| io_reason(&e))?;
-    let partial = dir.join(format!(".{name}.partial"));
-    remove_quiet(&partial);
+    // Item id makes the temp name unique per run; create_new guarantees we never take over
+    // (and later delete) a file that is already there, e.g. a verified file named like this.
+    let partial = dir.join(format!(".{name}.{}.partial", f.item_id));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            return Err("Temporäre Datei existiert bereits".to_string());
+        }
+        Err(e) => return Err(io_reason(&e)),
+    }
 
     if let Err(e) = dev.pull(&f.remote_path, &partial).await {
         remove_quiet(&partial);
@@ -168,21 +182,44 @@ async fn export_one<D: Device>(
     };
     let final_abs = dir.join(&final_name);
 
-    // Read back from the final location: only this proves the copy is intact.
-    match hash_file_async(final_abs.clone(), false).await {
-        Ok((size, sha)) if size == info.size && sha == info.sha256 => Ok(Done {
+    // From here on the final file is ours; any failure removes it again.
+    let verified = async {
+        // Make the new directory entry durable.
+        sync_dir(&dir).map_err(|e| io_reason(&e))?;
+        // Read back from the final location: only this proves the copy is intact.
+        let (size, sha) = hash_file_async(final_abs.clone(), false)
+            .await
+            .map_err(|e| io_reason(&e))?;
+        if size != info.size || sha != info.sha256 {
+            return Err("Prüfsumme nach dem Kopieren stimmt nicht überein".to_string());
+        }
+        if !mtime_matches(&final_abs, info.mtime_s).map_err(|e| io_reason(&e))? {
+            return Err("Zeitstempel stimmt nicht überein".to_string());
+        }
+        Ok(sha)
+    }
+    .await;
+    match verified {
+        Ok(sha) => Ok(Done {
             rel_target: rel_dir.join(final_name),
             sha256: sha,
         }),
-        Ok(_) => {
+        Err(reason) => {
             remove_quiet(&final_abs);
-            Err("Prüfsumme nach dem Kopieren stimmt nicht überein".to_string())
-        }
-        Err(e) => {
-            remove_quiet(&final_abs);
-            Err(io_reason(&e))
+            Err(reason)
         }
     }
+}
+
+/// fsync a directory so renames/creations inside it survive a crash.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Local mtime within ±2 s of the remote mtime (FAT/exFAT have 2 s resolution).
+fn mtime_matches(p: &Path, mtime_s: i64) -> std::io::Result<bool> {
+    let local = FileTime::from_last_modification_time(&std::fs::symlink_metadata(p)?);
+    Ok((local.unix_seconds() - mtime_s).abs() <= 2)
 }
 
 fn append_manifest(
@@ -221,6 +258,7 @@ pub async fn run_export<D: Device>(
         export_dir: export_dir.to_path_buf(),
         results: Vec::with_capacity(files.len()),
         cancelled: false,
+        manifest_finalized: false,
     };
     let mut progress = Progress {
         done: 0,
@@ -290,8 +328,11 @@ pub async fn run_export<D: Device>(
     }
 
     drop(manifest);
-    // Best effort: every line was already synced; a failed finalize leaves `.partial` readable.
-    let _ = rename_no_clobber(&manifest_partial, &export_dir.join(MANIFEST));
+    // Every line is already synced; on failure the `.partial` stays readable and the caller
+    // sees `manifest_finalized == false`.
+    report.manifest_finalized = rename_no_clobber(&manifest_partial, &export_dir.join(MANIFEST))
+        .and_then(|()| sync_dir(export_dir))
+        .is_ok();
     report
 }
 
@@ -447,6 +488,7 @@ mod tests {
         assert!(at.ends_with('Z'), "{at}");
         assert!(partials(&dir).is_empty());
         assert!(!dir.join("manifest.jsonl.partial").exists());
+        assert!(r.manifest_finalized);
 
         assert_eq!(progress.len(), 4);
         assert_eq!(progress[0].done, 0);
@@ -530,6 +572,7 @@ mod tests {
         })
         .await;
         assert!(r.cancelled);
+        assert!(r.manifest_finalized);
         assert_eq!(r.results.len(), 1);
         assert!(matches!(r.results[0].1, FileOutcome::Verified { .. }));
         assert_eq!(manifest_lines(&dir).len(), 1);
@@ -616,6 +659,65 @@ mod tests {
         let c = tmp.path().join("c");
         rename_checked(&a, &c).unwrap();
         assert_eq!(std::fs::read(&c).unwrap(), b"new");
+    }
+
+    #[tokio::test]
+    async fn file_named_like_a_partial_is_never_touched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let d = FakeDevice::new();
+        // Phone files whose literal names look like temp files of later items.
+        let lit_a = "DCIM/x/.IMG_2.jpg.partial";
+        let lit_b = "DCIM/x/.IMG_2.jpg.2.partial";
+        d.add(media(1, lit_a), bytes(3), MTIME);
+        d.add(media(3, lit_b), bytes(4), MTIME);
+        d.add(media(2, "DCIM/x/IMG_2.jpg"), bytes(5), MTIME);
+        let day = "2026/2026-11-29";
+        let plans = vec![
+            planned(1, lit_a, &format!("{day}/.IMG_2.jpg.partial")),
+            planned(3, lit_b, &format!("{day}/.IMG_2.jpg.2.partial")),
+            planned(2, "DCIM/x/IMG_2.jpg", &format!("{day}/IMG_2.jpg")),
+        ];
+        let r = run(&d, plans, &dir).await;
+        assert!(matches!(r.results[0].1, FileOutcome::Verified { .. }));
+        assert!(matches!(r.results[1].1, FileOutcome::Verified { .. }));
+        let a = dir.join(day).join(".IMG_2.jpg.partial");
+        let b = dir.join(day).join(".IMG_2.jpg.2.partial");
+        assert_eq!(std::fs::read(&a).unwrap(), bytes(3));
+        assert_eq!(std::fs::read(&b).unwrap(), bytes(4));
+        // Item 2's temp name is taken by a verified file: fail, never delete.
+        assert_eq!(
+            r.results[2].1,
+            FileOutcome::Failed {
+                reason: "Temporäre Datei existiert bereits".into()
+            }
+        );
+        assert!(!dir.join(day).join("IMG_2.jpg").exists());
+    }
+
+    #[tokio::test]
+    async fn existing_manifest_is_not_overwritten_and_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        std::fs::write(dir.join("manifest.jsonl"), b"old").unwrap();
+        let (d, plans) = setup();
+        let r = run(&d, plans, &dir).await;
+        assert!(!r.manifest_finalized);
+        assert_eq!(std::fs::read(dir.join("manifest.jsonl")).unwrap(), b"old");
+        assert!(dir.join("manifest.jsonl.partial").exists());
+    }
+
+    #[test]
+    fn mtime_check_tolerates_two_seconds_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("f");
+        std::fs::write(&p, b"x").unwrap();
+        filetime::set_file_mtime(&p, filetime::FileTime::from_unix_time(MTIME, 0)).unwrap();
+        assert!(mtime_matches(&p, MTIME).unwrap());
+        assert!(mtime_matches(&p, MTIME + 2).unwrap());
+        assert!(mtime_matches(&p, MTIME - 2).unwrap());
+        assert!(!mtime_matches(&p, MTIME + 3).unwrap());
+        assert!(!mtime_matches(&p, MTIME - 1000).unwrap());
     }
 
     #[test]
