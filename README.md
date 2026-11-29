@@ -34,13 +34,15 @@ PXLBLDR_SERIAL=<seriennummer> cargo test -- --ignored
    **Art** (Alle / Fotos / Videos / Screenshots) und **Quelle** (Alle Quellen / Kamera / WhatsApp /
    Screenshots / Andere). Der Schieberegler ändert die Kachelgröße, **Neu laden** liest die Mediathek neu ein.
    Aktionen wirken nur auf sichtbare (gefilterte) Elemente.
-2. **Auswählen**: Klick = einzeln, Shift+Klick = Bereich, Cmd+Klick = hinzufügen/entfernen,
-   **Cmd+A** = alle sichtbaren, **Esc** = Auswahl aufheben. Die **Tag-Checkbox** wählt alle Elemente eines Tages.
+2. **Auswählen** (wie in Google Fotos): **Klick** auf eine Kachel wählt sie aus bzw. wieder ab,
+   **Shift+Klick** fügt den Bereich seit dem letzten Klick hinzu, **Cmd+A** = alle sichtbaren,
+   **Esc** oder **✕** = Auswahl aufheben. Der runde Haken neben dem **Tag** wählt alle Elemente
+   des Tages aus bzw. ab (halb gefüllt = teilweise ausgewählt).
    Beim Wechsel auf ein anderes Handy wird die Auswahl verworfen.
 3. **Vorschau**: **Doppelklick** auf eine Kachel oder **Leertaste** (öffnet das markierte Element).
    In der Vorschau blättern **←/→**; **Esc** oder **Leertaste** schließt sie.
 4. **Kopieren** exportiert die Auswahl in einen neuen Ordner, ohne etwas am Handy zu ändern.
-   Kopierte und geprüfte Elemente bekommen das Abzeichen **„✓ exportiert"** (nur für diese Sitzung).
+   Kopierte und geprüfte Elemente bekommen das Abzeichen **„✓ Kopiert"** (nur für diese Sitzung).
 5. **Übernehmen & vom Handy löschen** kopiert und prüft die Auswahl und bietet danach an, **nur die in
    diesem Export erfolgreich geprüften** Elemente in den Android-Papierkorb zu verschieben (RAW+JPG nur
    als vollständiges Paar; vorher wird jede Datei auf dem Handy erneut geprüft, ob sie unverändert ist).

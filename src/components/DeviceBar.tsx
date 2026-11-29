@@ -67,7 +67,15 @@ interface Props {
   onTake: () => void;
   onTrash: () => void;
   onReload: () => void;
+  onClearSelection: () => void;
 }
+
+const KINDS: { value: KindFilter; label: string }[] = [
+  { value: "all", label: "Alle" },
+  { value: "photo", label: "Fotos" },
+  { value: "video", label: "Videos" },
+  { value: "screenshot", label: "Screenshots" },
+];
 
 export function DeviceBar(p: Props) {
   const noSel = p.selectedCount === 0 || p.busy;
@@ -95,12 +103,17 @@ export function DeviceBar(p: Props) {
           {p.loading ? "Lade Mediathek …" : p.library ? libraryLine(p.library.totalCount, p.library.totalSize) : ""}
         </span>
         <span className="spacer" />
-        <select value={p.kind} onChange={(e) => p.onKind(e.target.value as KindFilter)} aria-label="Art">
-          <option value="all">Alle</option>
-          <option value="photo">Fotos</option>
-          <option value="video">Videos</option>
-          <option value="screenshot">Screenshots</option>
-        </select>
+        <div className="segmented" role="radiogroup" aria-label="Art">
+          {KINDS.map((k) => (
+            <button
+              key={k.value} type="button" role="radio" aria-checked={p.kind === k.value}
+              className={p.kind === k.value ? "active" : ""}
+              onClick={() => p.onKind(k.value)}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
         <select value={p.source} onChange={(e) => p.onSource(e.target.value as SourceFilter)} aria-label="Quelle">
           <option value="all">Alle Quellen</option>
           <option value="camera">Kamera</option>
@@ -119,8 +132,15 @@ export function DeviceBar(p: Props) {
         </label>
         <button onClick={p.onReload} disabled={p.busy || p.loading || !p.serial}>Neu laden</button>
       </div>
-      <div className="toolbar-row">
-        <span className="selection">{selectionLine(p.selectedCount, p.selectedSize)}</span>
+      <div className={p.selectedCount > 0 ? "toolbar-row actions has-selection" : "toolbar-row actions"}>
+        {p.selectedCount > 0 ? (
+          <>
+            <button className="clear" onClick={p.onClearSelection} title="Auswahl aufheben (Esc)" aria-label="Auswahl aufheben">✕</button>
+            <span className="selection">{selectionLine(p.selectedCount, p.selectedSize)}</span>
+          </>
+        ) : (
+          <span className="hint">Klicken zum Auswählen · Shift-Klick für Bereich · Doppelklick zum Ansehen</span>
+        )}
         <span className="spacer" />
         <button onClick={p.onCopy} disabled={noSel}>Kopieren</button>
         <button className="primary" onClick={p.onTake} disabled={noSel}>Übernehmen &amp; vom Handy löschen</button>

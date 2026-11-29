@@ -65,9 +65,20 @@ select {
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 3px 10px;
+  border-radius: 7px;
+  padding: 4px 12px;
   cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, filter 0.12s;
+}
+
+button:not(:disabled):hover {
+  filter: brightness(0.97);
+}
+
+button:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 button:disabled,
@@ -121,7 +132,7 @@ button.danger-outline {
   flex: none;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 6px 12px;
+  padding: 8px 12px 6px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -154,7 +165,60 @@ button.danger-outline {
 }
 
 .selection {
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.hint {
+  color: var(--muted);
+}
+
+.toolbar-row.actions {
+  margin: 0 -12px -6px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  transition: background 0.15s;
+}
+
+.toolbar-row.actions.has-selection {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+
+button.clear {
+  border: none;
+  background: transparent;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--muted);
+}
+
+button.clear:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+
+.segmented button {
+  border: none;
+  background: transparent;
+  padding: 2px 10px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.segmented button.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
 }
 
 .banner {
@@ -211,23 +275,72 @@ button.danger-outline {
   margin: 0;
   display: flex;
   align-items: flex-end;
-  padding-bottom: 4px;
-  font-size: 18px;
+  padding: 0 2px 6px;
+  font-size: 20px;
   font-weight: 700;
+  letter-spacing: -0.01em;
 }
 
 .day {
   display: flex;
   align-items: center;
-  font-weight: 600;
-  color: var(--muted);
+  gap: 8px;
+  padding-top: 6px;
 }
 
-.day label {
-  display: flex;
+.day-toggle {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  cursor: pointer;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  padding: 2px 8px 2px 2px;
+  border-radius: 999px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.day-toggle:hover {
+  background: var(--surface-2);
+}
+
+.day-count {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Round check, shared by day headers and tiles */
+.check {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--muted);
+  color: transparent;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.check svg {
+  display: block;
+}
+
+.check-on,
+.check-partial {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+/* Day checks stay quiet until you hover the row or start selecting */
+.day .check-off {
+  opacity: 0;
+}
+
+.day:hover .check-off,
+.selecting .day .check-off {
+  opacity: 1;
 }
 
 .tiles {
@@ -238,9 +351,18 @@ button.danger-outline {
   position: relative;
   flex: none;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: 6px;
   background: var(--surface-2);
-  cursor: default;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.tile-media {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 6px;
+  transition: inset 0.12s ease, border-radius 0.12s ease;
 }
 
 .tile img {
@@ -251,12 +373,51 @@ button.danger-outline {
 }
 
 .tile.selected {
-  outline: 3px solid var(--accent);
-  outline-offset: -3px;
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg));
 }
 
-.tile.selected img {
-  opacity: 0.85;
+.tile.selected .tile-media {
+  inset: 9%;
+  border-radius: 4px;
+}
+
+/* Darkening at the top so the white check ring is always visible */
+.tile-shade {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 44px;
+  background: linear-gradient(rgba(0, 0, 0, 0.45), transparent);
+  opacity: 0;
+  transition: opacity 0.12s;
+  pointer-events: none;
+}
+
+.tile-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.tile-check .check-off {
+  border-color: rgba(255, 255, 255, 0.95);
+  background: rgba(0, 0, 0, 0.15);
+}
+
+.tile-check .check-on {
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+.tile:hover .tile-shade,
+.tile:hover .tile-check,
+.selecting .tile-check,
+.tile.selected .tile-check {
+  opacity: 1;
+}
+
+.tile.selected .tile-shade {
+  opacity: 0;
 }
 
 .thumb-missing {
@@ -269,44 +430,30 @@ button.danger-outline {
   opacity: 0.5;
 }
 
-.check {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-size: 12px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 0 0 2px #fff;
-}
-
 .badges {
   position: absolute;
-  bottom: 4px;
-  right: 4px;
+  bottom: 6px;
+  right: 6px;
   display: flex;
-  gap: 3px;
+  gap: 4px;
   flex-wrap: wrap;
   justify-content: flex-end;
+  pointer-events: none;
 }
 
 .badge {
-  background: rgba(0, 0, 0, 0.6);
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   color: #fff;
   font-size: 10px;
   font-weight: 600;
-  padding: 1px 4px;
-  border-radius: 3px;
+  padding: 2px 6px;
+  border-radius: 999px;
 }
 
 .badge.ok {
-  background: var(--ok);
+  background: color-mix(in srgb, var(--ok) 85%, transparent);
 }
 
 /* Dialogs */

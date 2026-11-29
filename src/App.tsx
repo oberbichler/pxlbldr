@@ -204,6 +204,7 @@ export default function App() {
         busy={flow !== null || !readySerial || loading} flowOpen={flow !== null}
         onCopy={() => startFlow("copy")} onTake={() => startFlow("take")} onTrash={() => startFlow("trash")}
         onReload={() => setReloadKey((k) => k + 1)}
+        onClearSelection={() => { setSelected(new Set()); setAnchor(null); }}
       />
       {error && (
         <div className="banner" role="alert">

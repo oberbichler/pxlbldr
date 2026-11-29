@@ -4,11 +4,12 @@ import type { Entry } from "../types";
 import { buildRows } from "../lib/layout";
 import { gridMetrics } from "../lib/grid";
 import { thumbUrl } from "../api";
+import { checkState, type CheckState } from "../lib/selection";
 
 const GAP = 4;
 const PAD = 12;
 const MONTH_H = 44;
-const DAY_H = 32;
+const DAY_H = 40;
 
 export interface ClickMods {
   shift: boolean;
@@ -61,7 +62,7 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
   useEffect(() => virtualizer.measure(), [virtualizer, rows, tile]);
 
   return (
-    <div className="grid-scroll" ref={scrollRef}>
+    <div className={selected.size > 0 ? "grid-scroll selecting" : "grid-scroll"} ref={scrollRef}>
       {entries.length === 0 && <p className="empty">Keine Elemente für diesen Filter.</p>}
       <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
         {virtualizer.getVirtualItems().map((v) => {
@@ -74,18 +75,20 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
             return <h2 key={v.key} className="month" style={style}>{row.label}</h2>;
           }
           if (row.kind === "day") {
-            const n = row.entryIds.filter((id) => selected.has(id)).length;
+            const state = checkState(selected, row.entryIds);
             return (
-              <div key={v.key} className="day" style={style}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={n > 0 && n === row.entryIds.length}
-                    ref={(el) => { if (el) el.indeterminate = n > 0 && n < row.entryIds.length; }}
-                    onChange={() => onToggleDay(row.entryIds)}
-                  />
-                  {row.label}
-                </label>
+              <div key={v.key} className={`day day-${state}`} style={style}>
+                <button
+                  type="button"
+                  className="day-toggle"
+                  aria-pressed={state === "on" ? true : state === "partial" ? "mixed" : false}
+                  title={state === "on" ? "Tag abwählen" : "Ganzen Tag auswählen"}
+                  onClick={() => onToggleDay(row.entryIds)}
+                >
+                  <Check state={state} />
+                  <span>{row.label}</span>
+                </button>
+                <span className="day-count">{row.entryIds.length}</span>
               </div>
             );
           }
@@ -129,22 +132,37 @@ const Tile = memo(function Tile({ serial, entry, size, selected, exported, onCli
       onClick={(ev) => onClick(entry.id, { shift: ev.shiftKey, meta: ev.metaKey || ev.ctrlKey })}
       onDoubleClick={() => onOpen(entry.id)}
     >
-      {failed ? (
-        <div className="thumb-missing" aria-label="Kein Vorschaubild">{entry.kind === "video" ? "🎞" : "🖼"}</div>
-      ) : (
-        <img
-          loading="lazy" draggable={false} alt=""
-          src={thumbUrl(serial, entry.id, entry.sortMs)}
-          onError={() => setFailed(true)}
-        />
-      )}
-      {selected && <span className="check" aria-label="ausgewählt">✓</span>}
+      <div className="tile-media">
+        {failed ? (
+          <div className="thumb-missing" aria-label="Kein Vorschaubild">{entry.kind === "video" ? "🎞" : "🖼"}</div>
+        ) : (
+          <img
+            loading="lazy" draggable={false} alt=""
+            src={thumbUrl(serial, entry.id, entry.sortMs)}
+            onError={() => setFailed(true)}
+          />
+        )}
+      </div>
+      <span className="tile-shade" />
+      <span className="tile-check"><Check state={selected ? "on" : "off"} /></span>
       <span className="badges">
-        {entry.kind === "video" && <span className="badge">Video</span>}
-        {entry.motion && <span className="badge">MP</span>}
+        {entry.kind === "video" && <span className="badge">▶ Video</span>}
+        {entry.motion && <span className="badge">◉ Motion</span>}
         {entry.raw && <span className="badge">RAW</span>}
-        {exported && <span className="badge ok">✓ exportiert</span>}
+        {exported && <span className="badge ok">✓ Kopiert</span>}
       </span>
     </div>
   );
 });
+
+/** Round check used for both tiles and day headers so selection looks the same everywhere. */
+function Check({ state }: { state: CheckState }) {
+  return (
+    <span className={`check check-${state}`} aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="100%" height="100%">
+        {state === "on" && <path d="M6.5 12.5l3.5 3.5 7.5-8" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />}
+        {state === "partial" && <path d="M7 12h10" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />}
+      </svg>
+    </span>
+  );
+}
