@@ -76,7 +76,11 @@ fn split_from<'a>(s: &'a str, i: usize, out: &mut Vec<&'a str>) -> bool {
 }
 
 fn num<T: std::str::FromStr + Default>(v: &str) -> Option<T> {
-    if v == "NULL" { Some(T::default()) } else { v.parse().ok() }
+    if v == "NULL" {
+        Some(T::default())
+    } else {
+        v.parse().ok()
+    }
 }
 
 fn build(v: &[&str]) -> Option<RawMedia> {
@@ -112,7 +116,10 @@ mod tests {
         assert_eq!(v.len(), 1);
         let m = &v[0];
         assert_eq!(m.id, 1234);
-        assert_eq!(m.path, "/storage/emulated/0/DCIM/Camera/PXL_20231001_123456789.jpg");
+        assert_eq!(
+            m.path,
+            "/storage/emulated/0/DCIM/Camera/PXL_20231001_123456789.jpg"
+        );
         assert_eq!(m.rel_dir, "DCIM/Camera/");
         assert_eq!(m.name, "PXL_20231001_123456789.jpg");
         assert_eq!(m.size, 3456789);

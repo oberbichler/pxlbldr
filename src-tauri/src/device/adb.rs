@@ -22,7 +22,11 @@ pub fn parse_devices(out: &str) -> Vec<DeviceInfo> {
         let model = parts
             .find_map(|p| p.strip_prefix("model:"))
             .map(|m| m.replace('_', " "));
-        devices.push(DeviceInfo { serial: serial.to_string(), state, model });
+        devices.push(DeviceInfo {
+            serial: serial.to_string(),
+            state,
+            model,
+        });
     }
     devices
 }
@@ -77,7 +81,8 @@ mod tests {
 
     #[test]
     fn devices_other_states_and_daemon_noise() {
-        let out = "* daemon started successfully\nList of devices attached\nX offline\nY recovery\n";
+        let out =
+            "* daemon started successfully\nList of devices attached\nX offline\nY recovery\n";
         let d = parse_devices(out);
         assert_eq!(d[0].state, DeviceState::Offline);
         assert_eq!(d[1].state, DeviceState::Other("recovery".into()));
@@ -100,15 +105,26 @@ mod tests {
         let fb = b.path().join("adb");
         std::fs::write(&fb, "").unwrap();
         let pv = format!("/nonexistent:{}", a.path().display());
-        assert_eq!(locate_in(None, &pv, std::slice::from_ref(&fb)).unwrap(), in_path);
-        assert_eq!(locate_in(None, "/nonexistent", std::slice::from_ref(&fb)).unwrap(), fb);
+        assert_eq!(
+            locate_in(None, &pv, std::slice::from_ref(&fb)).unwrap(),
+            in_path
+        );
+        assert_eq!(
+            locate_in(None, "/nonexistent", std::slice::from_ref(&fb)).unwrap(),
+            fb
+        );
         assert!(matches!(
             locate_in(None, "/nonexistent", &[]),
             Err(DeviceError::AdbNotFound)
         ));
         // missing custom path falls through to search
         assert_eq!(
-            locate_in(Some(Path::new("/nope/adb")), "/nonexistent", std::slice::from_ref(&fb)).unwrap(),
+            locate_in(
+                Some(Path::new("/nope/adb")),
+                "/nonexistent",
+                std::slice::from_ref(&fb)
+            )
+            .unwrap(),
             fb
         );
     }

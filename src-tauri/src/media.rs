@@ -202,7 +202,10 @@ mod tests {
         a.taken_ms = Some(2000);
         b.taken_ms = Some(2000);
         c.taken_ms = Some(3000);
-        let ids: Vec<u64> = build_entries(&[a, b, c], &Utc).iter().map(|e| e.id).collect();
+        let ids: Vec<u64> = build_entries(&[a, b, c], &Utc)
+            .iter()
+            .map(|e| e.id)
+            .collect();
         assert_eq!(ids, vec![3, 2, 1]);
     }
 
