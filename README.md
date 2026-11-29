@@ -5,6 +5,16 @@ adb-Installation) auflistet, ausgewählte Fotos
 **byte-exakt und SHA-256-geprüft** in einen **neuen** Ordner exportiert und die geprüften Originale
 anschließend in den Android-Papierkorb verschiebt (30 Tage wiederherstellbar, nie endgültig gelöscht).
 
+## Installation
+
+```sh
+brew install --cask oberbichler/tap/pxlbldr
+```
+
+Oder das `.dmg` von der [Releases-Seite](https://github.com/oberbichler/pxlbldr/releases) laden.
+Die App ist ad hoc signiert, nicht notarisiert; der Cask entfernt das Quarantäne-Attribut, damit
+Gatekeeper den ersten Start erlaubt.
+
 ## Voraussetzungen
 
 - macOS
@@ -164,3 +174,7 @@ pxlbldr-Export 2026-11-29 14-05/
 
 `manifest.jsonl` enthält pro Zeile ein JSON-Objekt mit den Feldern `itemId`, `remotePath`, `relTarget`,
 `sha256`, `size`, `mtimeS` und `verifiedAt`.
+
+## Lizenz
+
+ISC, siehe [LICENSE](LICENSE).

@@ -119,7 +119,7 @@ Without a running adb server the app speaks the adb wire protocol to the phone i
 - Auth: `AUTH TOKEN` (20 bytes) → `AUTH SIGNATURE` = PKCS#1 v1.5 over SHA-1 DigestInfo + token
   (OpenSSL `RSA_sign(NID_sha1, …)`). Key order: `~/.android/adbkey` (PKCS#8 PEM here; PKCS#1 also
   read; never written), then our own `pxlbldr-adbkey` (2048 bit, 0600, app data dir
-  `~/Library/Application Support/dev.pxlbldr.app/`, generated once ONLY if there is no adb key).
+  `~/Library/Application Support/xyz.oberbichler.pxlbldr/`, generated once ONLY if there is no adb key).
   **This Mac's `~/.android/adbkey` was accepted immediately — no prompt on the phone.**
   All keys rejected → `AUTH RSAPUBLICKEY` with the mincrypt struct
   (`len=64, n0inv, n[64], rr[64], e` LE, base64, `" pxlbldr@<host>\0"`); the phone asks
