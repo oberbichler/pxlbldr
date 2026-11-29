@@ -1,0 +1,55 @@
+// Typed wrappers around the Tauri commands, events and custom protocols.
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { DeviceInfo, ExportSummary, Library, Progress, TrashReport } from "./types";
+
+// All command errors are German strings (rejected promise value).
+
+export const listDevices = () => invoke<DeviceInfo[]>("list_devices");
+
+export const loadLibrary = (serial: string) => invoke<Library>("load_library", { serial });
+
+/** Resolves with the export id right away; progress/result arrive as events. */
+export const startExport = (serial: string, entryIds: number[], parentDir: string) =>
+  invoke<string>("start_export", { serial, entryIds, parentDir });
+
+export const cancelExport = (exportId: string) => invoke<void>("cancel_export", { exportId });
+
+/** Moves the verified items of a finished export to the Android trash (once per export). */
+export const trashExport = (exportId: string) => invoke<TrashReport>("trash_export", { exportId });
+
+/** Moves entries to the Android trash WITHOUT export verification (UI must warn first). */
+export const trashEntries = (serial: string, entryIds: number[]) =>
+  invoke<TrashReport>("trash_entries", { serial, entryIds });
+
+export const setAdbPath = (path: string | null) => invoke<void>("set_adb_path", { path });
+
+/** Local path of the cached original (for videos, use `convertFileSrc`). */
+export const originalPath = (serial: string, id: number) =>
+  invoke<string>("original_path", { serial, id });
+
+/** `asset://` URL of the cached original, for `<video src>`. */
+export const originalFileUrl = async (serial: string, id: number) =>
+  convertFileSrc(await originalPath(serial, id));
+
+export const onExportProgress = (cb: (p: Progress) => void): Promise<UnlistenFn> =>
+  listen<Progress>("export-progress", (e) => cb(e.payload));
+
+export const onExportDone = (cb: (s: ExportSummary) => void): Promise<UnlistenFn> =>
+  listen<ExportSummary>("export-done", (e) => cb(e.payload));
+
+const isWindows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
+
+function protocolUrl(scheme: string, serial: string, id: number, v?: number): string {
+  const base = isWindows ? `http://${scheme}.localhost` : `${scheme}://localhost`;
+  const query = v === undefined ? "" : `?v=${v}`;
+  return `${base}/${encodeURIComponent(serial)}/${id}${query}`;
+}
+
+/** Thumbnail URL; `v` (use `entry.sortMs`) is a cache-buster. */
+export const thumbUrl = (serial: string, id: number, v?: number) =>
+  protocolUrl("thumb", serial, id, v);
+
+/** Full-resolution image URL (images only; videos via `originalFileUrl`). */
+export const originalUrl = (serial: string, id: number, v?: number) =>
+  protocolUrl("original", serial, id, v);

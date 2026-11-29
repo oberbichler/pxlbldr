@@ -1,3 +1,6 @@
+use tauri::Manager;
+
+pub mod commands;
 pub mod device;
 pub mod export;
 pub mod media;
@@ -8,6 +11,23 @@ pub mod trash;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let cache_dir = app.path().app_cache_dir()?;
+            app.manage(commands::AppState::new(cache_dir));
+            Ok(())
+        })
+        .register_asynchronous_uri_scheme_protocol("thumb", commands::thumb_protocol)
+        .register_asynchronous_uri_scheme_protocol("original", commands::original_protocol)
+        .invoke_handler(tauri::generate_handler![
+            commands::list_devices,
+            commands::load_library,
+            commands::start_export,
+            commands::cancel_export,
+            commands::trash_export,
+            commands::trash_entries,
+            commands::set_adb_path,
+            commands::original_path,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

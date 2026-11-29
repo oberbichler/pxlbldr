@@ -13,7 +13,7 @@ pub use content::{MEDIA_PROJECTION, parse_content_rows};
 use std::future::Future;
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DeviceInfo {
     pub serial: String,
     pub state: DeviceState,
@@ -26,6 +26,19 @@ pub enum DeviceState {
     Unauthorized,
     Offline,
     Other(String),
+}
+
+/// Serialized as the plain adb state string (`"device"`, `"unauthorized"`, `"offline"` or
+/// whatever adb reported).
+impl serde::Serialize for DeviceState {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(match self {
+            DeviceState::Device => "device",
+            DeviceState::Unauthorized => "unauthorized",
+            DeviceState::Offline => "offline",
+            DeviceState::Other(o) => o,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

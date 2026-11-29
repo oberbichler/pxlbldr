@@ -31,7 +31,8 @@ pub struct ExportReport {
     pub manifest_finalized: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub done: usize,
     pub total: usize,
