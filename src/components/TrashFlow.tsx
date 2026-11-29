@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Entry, TrashReport } from "../types";
 import { trashEntries } from "../api";
 import { errorText, notExportedWarning, trashEntriesQuestion } from "../lib/format";
@@ -9,7 +9,7 @@ interface Props {
   serial: string;
   entries: Entry[];
   /** Entry ids verified by an export in this session. */
-  exported: Set<number>;
+  exported: ReadonlySet<number>;
   onError: (message: string) => void;
   /** `trashed` = the phone library may have changed and must be reloaded. */
   onClose: (trashed: boolean) => void;
@@ -19,6 +19,7 @@ interface Props {
 export function TrashFlow({ serial, entries, exported, onError, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<TrashReport | null>(null);
+  const inFlight = useRef(false); // synchronous guard against double confirm
 
   if (report) {
     return (
@@ -34,6 +35,8 @@ export function TrashFlow({ serial, entries, exported, onError, onClose }: Props
   const size = entries.reduce((sum, e) => sum + e.totalSize, 0);
   const notExported = entries.filter((e) => !exported.has(e.id)).length;
   const confirm = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     try {
       setReport(await trashEntries(serial, entries.map((e) => e.id)));

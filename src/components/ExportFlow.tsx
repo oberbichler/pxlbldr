@@ -53,6 +53,7 @@ export function ExportFlow({ mode, serial, entries, onExported, onError, onClose
   const [progress, setProgress] = useState<Progress | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const exportIdRef = useRef<string | null>(null);
+  const trashInFlight = useRef(false); // synchronous guard: trashExport at most once
   const started = useRef(false);
 
   // Props captured once: the flow is mounted per run.
@@ -124,6 +125,8 @@ export function ExportFlow({ mode, serial, entries, onExported, onError, onClose
   }, []);
 
   const doTrash = async (summary: ExportSummary) => {
+    if (trashInFlight.current) return;
+    trashInFlight.current = true;
     setStep({ kind: "trashing", summary });
     try {
       const report = await trashExport(summary.exportId);

@@ -6,6 +6,7 @@ import { loadLibrary, setAdbPath } from "./api";
 import { filterEntries, type KindFilter, type SourceFilter } from "./lib/layout";
 import { applyClick, toggleDay } from "./lib/selection";
 import { pruneSelection } from "./lib/grid";
+import { addExported, exportedFor, type ExportedBySerial } from "./lib/exported";
 import { deviceMessage, errorText, pickSerial } from "./lib/format";
 import { DeviceBar, useDevices } from "./components/DeviceBar";
 import { Grid, type ClickMods } from "./components/Grid";
@@ -51,7 +52,8 @@ export default function App() {
 
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [anchor, setAnchor] = useState<number | null>(null);
-  const [exported, setExported] = useState<Set<number>>(() => new Set());
+  const [exportedBySerial, setExportedBySerial] = useState<ExportedBySerial>(() => new Map());
+  const exported = exportedFor(exportedBySerial, readySerial);
   const [viewerId, setViewerId] = useState<number | null>(null);
   const [flow, setFlow] = useState<Flow | null>(null);
 
@@ -167,13 +169,8 @@ export default function App() {
     }
   }, []);
 
-  const onExported = useCallback((ids: number[]) => {
-    if (ids.length === 0) return;
-    setExported((prev) => {
-      const next = new Set(prev);
-      ids.forEach((id) => next.add(id));
-      return next;
-    });
+  const onExported = useCallback((serial: string, ids: number[]) => {
+    setExportedBySerial((prev) => addExported(prev, serial, ids));
   }, []);
 
   const pickAdb = async () => {
@@ -196,7 +193,7 @@ export default function App() {
         kind={kind} onKind={setKind} source={source} onSource={setSource}
         zoom={zoom} onZoom={setZoom}
         selectedCount={selectedEntries.length} selectedSize={selectedSize}
-        busy={flow !== null || !readySerial}
+        busy={flow !== null || !readySerial || loading} flowOpen={flow !== null}
         onCopy={() => startFlow("copy")} onTake={() => startFlow("take")} onTrash={() => startFlow("trash")}
         onReload={() => setReloadKey((k) => k + 1)}
       />
@@ -231,12 +228,12 @@ export default function App() {
       {flow?.kind === "export" && (
         <ExportFlow
           mode={flow.mode} serial={flow.serial} entries={flow.entries}
-          onExported={onExported} onError={setError} onClose={closeFlow}
+          onExported={(ids) => onExported(flow.serial, ids)} onError={setError} onClose={closeFlow}
         />
       )}
       {flow?.kind === "trash" && (
         <TrashFlow
-          serial={flow.serial} entries={flow.entries} exported={exported}
+          serial={flow.serial} entries={flow.entries} exported={exportedFor(exportedBySerial, flow.serial)}
           onError={setError} onClose={closeFlow}
         />
       )}

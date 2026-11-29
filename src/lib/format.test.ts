@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Entry, ExportSummary } from "../types";
 import {
-  baseName, countTrashedEntries, deviceMessage, errorText, exportSummaryLine, formatBytes, formatCount,
+  baseName, classifyTrashed, deviceMessage, errorText, exportSummaryLine, formatBytes, formatCount,
   libraryLine, notExportedWarning, pickSerial, selectionLine, skippedItems, trashEntriesQuestion,
   trashExportQuestion, trashResultLine,
 } from "./format";
@@ -49,9 +49,11 @@ describe("export and trash texts", () => {
   });
   it("trash export question uses the brief's copy", () => {
     expect(trashExportQuestion(412)).toBe(
-      "412 geprüfte Dateien in den Papierkorb des Handys verschieben? Sie sind dort 30 Tage wiederherstellbar. Ein Google-Fotos-Backup ist davon nicht betroffen.",
+      "412 geprüfte Elemente in den Papierkorb des Handys verschieben? Sie sind dort 30 Tage wiederherstellbar. Ein Google-Fotos-Backup ist davon nicht betroffen.",
     );
-    expect(trashExportQuestion(1)).toMatch(/^1 geprüfte Datei in/);
+    expect(trashExportQuestion(1)).toBe(
+      "1 geprüftes Element in den Papierkorb des Handys verschieben? Es ist dort 30 Tage wiederherstellbar. Ein Google-Fotos-Backup ist davon nicht betroffen.",
+    );
   });
   it("plain trash question and warning", () => {
     expect(trashEntriesQuestion(37, 412_000_000)).toMatch(/^37 Elemente \(412 MB\) in den Papierkorb/);
@@ -59,9 +61,14 @@ describe("export and trash texts", () => {
     expect(notExportedWarning(1)).toBe("1 Element wurde nicht auf den Rechner kopiert.");
     expect(trashResultLine(3)).toBe("3 in den Papierkorb verschoben");
   });
-  it("counts trashed entries, not members", () => {
-    const entries = [e(1, [1, 2]), e(3), e(4)];
-    expect(countTrashedEntries(entries, [1, 2, 4])).toBe(2);
+  it("counts an entry as moved only when all members were trashed", () => {
+    const pair = e(1, [1, 2]);
+    const half = e(5, [5, 6]);
+    const entries = [pair, e(3), e(4), half];
+    const r = classifyTrashed(entries, [1, 2, 4, 5]);
+    expect(r.moved).toBe(2);
+    expect(r.partial).toEqual([half]);
+    expect(classifyTrashed(entries, [])).toEqual({ moved: 0, partial: [] });
   });
   it("names skipped items by entry or member id", () => {
     const entries = [e(1, [1, 2], "a.jpg"), e(3, [3], "b.jpg")];

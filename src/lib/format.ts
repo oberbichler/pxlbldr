@@ -54,10 +54,11 @@ export function exportSummaryLine(s: ExportSummary): string {
   return text;
 }
 
+/** `n` counts entries (a RAW pair is one element). */
 export function trashExportQuestion(n: number): string {
   const head = n === 1
-    ? "1 geprüfte Datei in den Papierkorb des Handys verschieben? Sie ist dort 30 Tage wiederherstellbar."
-    : `${formatCount(n)} geprüfte Dateien in den Papierkorb des Handys verschieben? Sie sind dort 30 Tage wiederherstellbar.`;
+    ? "1 geprüftes Element in den Papierkorb des Handys verschieben? Es ist dort 30 Tage wiederherstellbar."
+    : `${formatCount(n)} geprüfte Elemente in den Papierkorb des Handys verschieben? Sie sind dort 30 Tage wiederherstellbar.`;
   return `${head} Ein Google-Fotos-Backup ist davon nicht betroffen.`;
 }
 
@@ -79,10 +80,17 @@ export function trashResultLine(n: number): string {
   return `${formatCount(n)} in den Papierkorb verschoben`;
 }
 
-/** Entries (not members) at least one of whose members was trashed. */
-export function countTrashedEntries(entries: Entry[], trashedMemberIds: number[]): number {
+/** Splits requested entries by trash outcome: moved = all members trashed, partial = some. */
+export function classifyTrashed(entries: Entry[], trashedMemberIds: number[]): { moved: number; partial: Entry[] } {
   const trashed = new Set(trashedMemberIds);
-  return entries.filter((e) => e.members.some((m) => trashed.has(m))).length;
+  let moved = 0;
+  const partial: Entry[] = [];
+  for (const e of entries) {
+    const n = e.members.filter((m) => trashed.has(m)).length;
+    if (n === e.members.length && n > 0) moved++;
+    else if (n > 0) partial.push(e);
+  }
+  return { moved, partial };
 }
 
 /** Resolves skip ids (entry id or member id) to a display name. */

@@ -1,5 +1,5 @@
 import type { Entry, TrashReport } from "../types";
-import { countTrashedEntries, skippedItems, trashResultLine } from "../lib/format";
+import { classifyTrashed, skippedItems, trashResultLine } from "../lib/format";
 
 interface Props {
   report: TrashReport;
@@ -13,11 +13,20 @@ interface Props {
 /** Result of a trash call: count moved, skipped items with reasons. */
 export function TrashResult({ report, entries, retryHint, onClose }: Props) {
   const skipped = skippedItems(entries, report);
+  const { moved, partial } = classifyTrashed(entries, report.trashed);
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-label="Papierkorb">
       <div className="dialog">
         <h2>Papierkorb</h2>
-        <p>{trashResultLine(countTrashedEntries(entries, report.trashed))}</p>
+        <p>{trashResultLine(moved)}</p>
+        {partial.length > 0 && (
+          <>
+            <p className="warning">Teilweise verschoben:</p>
+            <ul className="item-list">
+              {partial.map((e) => <li key={e.id}><strong>{e.name}</strong> – teilweise verschoben</li>)}
+            </ul>
+          </>
+        )}
         {skipped.length > 0 && (
           <>
             <p className="warning">Nicht verschoben:</p>
@@ -26,9 +35,9 @@ export function TrashResult({ report, entries, retryHint, onClose }: Props) {
                 <li key={i}><strong>{s.name}</strong> – {s.reason}</li>
               ))}
             </ul>
-            <p>{retryHint}</p>
           </>
         )}
+        {(skipped.length > 0 || partial.length > 0) && <p>{retryHint}</p>}
         <div className="dialog-actions">
           <button className="primary" autoFocus onClick={onClose}>Schließen</button>
         </div>

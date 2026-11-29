@@ -6,21 +6,28 @@ import { deviceLabel, errorText, libraryLine, selectionLine } from "../lib/forma
 
 const POLL_MS = 2000;
 
-/** Polls `listDevices` every 2 s; keeps the previous array while nothing changed. */
+/** Consecutive failed polls before the device list is treated as gone. */
+const FAILURES_BEFORE_ERROR = 2;
+
+/** Polls `listDevices` every 2 s; keeps the previous array while nothing changed. A single failed
+ * poll is ignored so a transient adb hiccup does not clear the library. */
 export function useDevices(): { devices: DeviceInfo[]; error: string | null } {
   const [state, setState] = useState<{ devices: DeviceInfo[]; error: string | null }>({ devices: [], error: null });
   useEffect(() => {
     let alive = true;
     let last = "";
+    let failures = 0;
     const poll = async () => {
       try {
         const devices = await listDevices();
+        failures = 0;
         const key = JSON.stringify(devices);
         if (alive && key !== last) {
           last = key;
           setState({ devices, error: null });
         }
       } catch (e) {
+        if (++failures < FAILURES_BEFORE_ERROR) return;
         const key = `error:${errorText(e)}`;
         if (alive && key !== last) {
           last = key;
@@ -52,8 +59,10 @@ interface Props {
   onZoom: (z: number) => void;
   selectedCount: number;
   selectedSize: number;
-  /** An export/trash flow is open: all actions disabled. */
+  /** Actions disabled: a flow is open, no ready device, or the library is loading. */
   busy: boolean;
+  /** An export/trash flow is open: the device picker is locked too. */
+  flowOpen: boolean;
   onCopy: () => void;
   onTake: () => void;
   onTrash: () => void;
@@ -70,7 +79,7 @@ export function DeviceBar(p: Props) {
             className="device"
             value={p.serial ?? ""}
             onChange={(e) => p.onSerial(e.target.value)}
-            disabled={p.busy}
+            disabled={p.flowOpen}
             aria-label="Gerät"
           >
             {p.devices.map((d) => (

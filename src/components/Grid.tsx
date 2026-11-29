@@ -22,7 +22,7 @@ interface Props {
   byId: Map<number, Entry>;
   zoom: number;
   selected: Set<number>;
-  exported: Set<number>;
+  exported: ReadonlySet<number>;
   onTileClick: (id: number, mods: ClickMods) => void;
   onOpen: (id: number) => void;
   onToggleDay: (ids: number[]) => void;
