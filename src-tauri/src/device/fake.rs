@@ -13,6 +13,8 @@ struct State {
     trashed: HashSet<u64>,
     corrupt: HashSet<String>,
     fail: HashSet<String>,
+    fail_trash: HashSet<u64>,
+    silent_trash: HashSet<u64>,
 }
 
 #[derive(Default)]
@@ -57,6 +59,23 @@ impl FakeDevice {
         if let Some(m) = st.items.iter_mut().find(|m| m.path == path) {
             m.size = size;
         }
+    }
+
+    /// `trash(id)` fails with a command error (item stays untrashed).
+    pub fn fail_trash(&self, id: u64) {
+        self.st().fail_trash.insert(id);
+    }
+
+    /// `trash(id)` reports success but does nothing (so `is_trashed` stays false).
+    pub fn silent_trash(&self, id: u64) {
+        self.st().silent_trash.insert(id);
+    }
+
+    /// Ids currently in the trash, sorted.
+    pub fn trashed_ids(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = self.st().trashed.iter().copied().collect();
+        v.sort_unstable();
+        v
     }
 
     fn get(&self, path: &str) -> Result<(Vec<u8>, i64), DeviceError> {
@@ -119,6 +138,12 @@ impl Device for FakeDevice {
         let mut st = self.st();
         if !st.items.iter().any(|m| m.id == id) {
             return Err(DeviceError::Command(format!("no such id: {id}")));
+        }
+        if st.fail_trash.contains(&id) {
+            return Err(DeviceError::Command(format!("trash refused: {id}")));
+        }
+        if st.silent_trash.contains(&id) {
+            return Ok(());
         }
         st.trashed.insert(id);
         Ok(())

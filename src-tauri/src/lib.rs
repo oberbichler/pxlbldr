@@ -1,6 +1,7 @@
 pub mod device;
 pub mod export;
 pub mod media;
+pub mod trash;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
