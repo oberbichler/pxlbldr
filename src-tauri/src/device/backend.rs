@@ -1,7 +1,13 @@
-//! Transport selection: the adb server socket by default, the adb CLI as fallback.
+//! Transport selection:
+//! 1. an adb server that is ALREADY running (it owns the phone's USB interface; we never stop
+//!    it) — unless this process itself holds a USB connection (then the interface is ours);
+//! 2. otherwise direct USB (`usb/`, works without any adb installed);
+//! 3. only if USB is unusable (enumeration fails, or a phone's adb interface is held by
+//!    someone else): start the adb server via the `adb` binary, else the adb CLI, else
+//!    `AdbNotFound`.
 use super::{
-    AdbDevice, AdbServerDevice, Device, DeviceError, DeviceInfo, RawMedia, RemoteFileInfo, adb,
-    locate_adb, server,
+    AdbDevice, AdbServerDevice, Device, DeviceError, DeviceInfo, RawMedia, RemoteFileInfo,
+    UsbDevice, adb, locate_adb, server, usb,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -11,28 +17,46 @@ use std::sync::atomic::AtomicBool;
 pub enum Backend {
     /// adb server socket (`localhost:<port>`); `adb` is only used to start the server.
     Server { port: u16, adb: Option<PathBuf> },
+    /// adb protocol directly over USB (no adb needed).
+    Usb,
     /// One `adb` process per call (fallback).
     Cli { adb: PathBuf },
 }
 
 impl Backend {
-    /// Uses the adb server if it answers `host:version` (starting it once via
-    /// `adb start-server` if needed), else the CLI. Neither server nor binary ⇒ `AdbNotFound`.
+    /// See the module docs for the order. Never starts the adb server while direct USB works.
     pub async fn detect(custom_adb: Option<&Path>) -> Result<Self, DeviceError> {
-        let adb = locate_adb(custom_adb).ok();
         let port = server::server_port();
-        match server::server_version(port, adb.as_deref()).await {
-            Ok(_) => Ok(Backend::Server { port, adb }),
-            Err(_) => adb
-                .map(|adb| Backend::Cli { adb })
-                .ok_or(DeviceError::AdbNotFound),
+        let hub = usb::hub();
+        if !hub.has_connections() && server::running_server_version(port).await.is_ok() {
+            return Ok(Backend::Server {
+                port,
+                adb: locate_adb(custom_adb).ok(),
+            });
+        }
+        let usb_ok = usb::scan().await.is_ok();
+        if usb_ok && !hub.any_busy() {
+            return Ok(Backend::Usb);
+        }
+        match locate_adb(custom_adb).ok() {
+            Some(adb) => match server::server_version(port, Some(&adb)).await {
+                Ok(_) => Ok(Backend::Server {
+                    port,
+                    adb: Some(adb),
+                }),
+                Err(_) => Ok(Backend::Cli { adb }),
+            },
+            // The busy phone is listed as `offline`; nothing better is available.
+            None if usb_ok => Ok(Backend::Usb),
+            None => Err(DeviceError::AdbNotFound),
         }
     }
 
-    /// `"adb-server"` or `"adb-cli"` (shown in the UI).
+    /// `"adb-server"`, `"usb"` or `"adb-cli"` (shown in the UI).
     pub fn name(&self) -> &'static str {
         match self {
             Backend::Server { .. } => "adb-server",
+            Backend::Usb => "usb",
             Backend::Cli { .. } => "adb-cli",
         }
     }
@@ -40,6 +64,7 @@ impl Backend {
     pub async fn list_devices(&self) -> Result<Vec<DeviceInfo>, DeviceError> {
         match self {
             Backend::Server { port, adb } => server::list_devices(*port, adb.as_deref()).await,
+            Backend::Usb => usb::hub().list_devices().await,
             Backend::Cli { adb } => adb::list_devices(adb).await,
         }
     }
@@ -49,6 +74,7 @@ impl Backend {
             Backend::Server { port, adb } => {
                 AnyDevice::Server(AdbServerDevice::new(serial, *port, adb.clone()))
             }
+            Backend::Usb => AnyDevice::Usb(UsbDevice::new(serial)),
             Backend::Cli { adb } => AnyDevice::Cli(AdbDevice::new(adb.clone(), serial)),
         }
     }
@@ -58,6 +84,7 @@ impl Backend {
 #[derive(Debug)]
 pub enum AnyDevice {
     Server(AdbServerDevice),
+    Usb(UsbDevice),
     Cli(AdbDevice),
 }
 
@@ -65,6 +92,7 @@ macro_rules! delegate {
     ($self:ident, $d:ident => $e:expr) => {
         match $self {
             AnyDevice::Server($d) => $e,
+            AnyDevice::Usb($d) => $e,
             AnyDevice::Cli($d) => $e,
         }
     };

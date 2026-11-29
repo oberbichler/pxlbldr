@@ -15,6 +15,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?;
+            // Our own adb key (`pxlbldr-adbkey`) if `~/.android/adbkey` does not exist.
+            device::usb::set_key_dir(app.path().app_data_dir()?);
             app.manage(commands::AppState::new(cache_dir));
             Ok(())
         })

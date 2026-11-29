@@ -2,11 +2,15 @@
 // load, and what the banner / sidebar indicator say. No React, no I/O.
 import type { DeviceInfo } from "../types";
 
-/** How the phone is reached: adb server socket (default) or one adb process per call. */
-export type Transport = "adb-server" | "adb-cli";
+/**
+ * How the phone is reached: an already running adb server, adb directly over USB (no adb
+ * installed needed), or one adb process per call (fallback).
+ */
+export type Transport = "adb-server" | "usb" | "adb-cli";
 
 /** German label for the sidebar footer ("Verbunden über …"). */
 export function transportLabel(t: Transport): string {
+  if (t === "usb") return "USB (ohne adb)";
   return t === "adb-server" ? "adb-Dienst" : "adb";
 }
 
@@ -25,9 +29,12 @@ export interface Indicator {
 }
 
 export type ConnectionView =
-  /** `adb devices` failed (twice in a row) and no library is loaded. */
+  /**
+   * Listing failed (twice in a row) and no library is loaded. `notFound`: neither direct USB
+   * nor an adb program is available.
+   */
   | { screen: "adb-missing"; error: string; notFound: boolean }
-  /** adb works, no phone listed at all. */
+  /** Listing works (USB or adb), no phone listed at all. */
   | { screen: "searching" }
   /** Phones listed, none ready (unauthorized / offline / other). */
   | { screen: "waiting"; devices: DeviceInfo[] }

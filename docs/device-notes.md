@@ -99,3 +99,59 @@ Measured (Pixel 8, USB, debug build, `speed_comparison` smoke test):
 The saving is the ~30 ms process spawn per call; everything else is device-side
 (`content` starts an app_process JVM ≈ 1.3 s; sha256sum; USB bandwidth). The real gains are
 byte progress inside large files and immediate cancel.
+
+## Direct USB (stage 2) — probed 2026-11-29, read-only
+Without a running adb server the app speaks the adb wire protocol to the phone itself
+(`src-tauri/src/device/usb/`, crate `nusb` = IOKit on macOS; no `adb` needed at all).
+
+- USB: the Pixel 8 exposes an interface class `0xFF` / subclass `0x42` / protocol `0x01` with one
+  bulk IN and one bulk OUT endpoint. The USB serial number (`0A1B2C3D4E5F6G`) equals the adb serial.
+  macOS claims are exclusive: while an adb server holds the interface the claim fails (and vice
+  versa) — hence the backend order below.
+- Messages: 24-byte LE header (`command, arg0, arg1, data_length, data_check, magic`), payload as
+  a separate transfer (like the adb host). IN transfers are sized "one packet" for the header and
+  "payload rounded up to max packet size" for the data, so a transfer never waits for the next
+  message. We send `CNXN(0x01000001, 1 MiB, "host::features=shell_v2,cmd,stat_v2,ls_v2")`.
+- Phone's CNXN (version 0x01000001, max_data 1 MiB):
+  `device::ro.product.name=shiba;ro.product.model=Pixel 8;ro.product.device=shiba;features=…`.
+  The model is listed like `adb devices -l` does (`Pixel 8`), so USB and adb-server device lists
+  are identical.
+- Auth: `AUTH TOKEN` (20 bytes) → `AUTH SIGNATURE` = PKCS#1 v1.5 over SHA-1 DigestInfo + token
+  (OpenSSL `RSA_sign(NID_sha1, …)`). Key order: `~/.android/adbkey` (PKCS#8 PEM here; PKCS#1 also
+  read; never written), then our own `pxlbldr-adbkey` (2048 bit, 0600, app data dir
+  `~/Library/Application Support/dev.pxlbldr.app/`, generated once ONLY if there is no adb key).
+  **This Mac's `~/.android/adbkey` was accepted immediately — no prompt on the phone.**
+  All keys rejected → `AUTH RSAPUBLICKEY` with the mincrypt struct
+  (`len=64, n0inv, n[64], rr[64], e` LE, base64, `" pxlbldr@<host>\0"`); the phone asks
+  „USB-Debugging zulassen?“, the device is listed as `unauthorized` (UI: „Zulassen“ tippen) and
+  operations fail with `DeviceError::Unauthorized`; we wait 60 s for the CNXN, then start over.
+  Our encoding of `~/.android/adbkey` equals adb's own `adbkey.pub` byte for byte
+  (ignored test `android_pubkey_matches_adb_pub_file`).
+- Streams: `OPEN(local, 0, "service\0")` → `OKAY(remote, local)`; data `WRTE`, each acknowledged
+  by `OKAY`; one WRTE in flight per direction and stream (we do not announce `delayed_ack`); `CLSE`
+  closes. Every OPEN becomes a `tokio::io::duplex` stream, so the SAME service code
+  (`device/service.rs`: shell v2 demux, sync STA2/RECV, error classification) runs on the adb
+  server socket and on USB. One connection per serial is shared; thumbnails open several streams
+  in parallel over it.
+- Unplug: the pending bulk transfer fails → connection dead → every open stream ends → callers
+  get `Disconnected`; the device disappears from the next listing. Replug → new connection.
+- Backend order (`backend.rs`): (1) an adb server that already runs (never stopped by us) unless
+  we hold a USB connection ourselves; (2) direct USB; (3) only if USB is unusable (enumeration
+  fails or the phone's interface is held by another program): `adb start-server` → server, else
+  the CLI, else "adb nicht gefunden". The app no longer starts the adb server while USB works.
+
+Measured (Pixel 8, debug build, `usb_smoke_then_server_parity`, read-only, 8260 items):
+
+| operation                          | direct USB   | adb server   |
+|------------------------------------|--------------|--------------|
+| connect + list devices (first)     | 94–135 ms    | –            |
+| `stat_hash` (2 MB JPEG)            | 152 ms/call  | 145 ms/call  |
+| `read_head` 64 KiB                 | 89 ms/call   | 95 ms/call   |
+| `is_trashed` (`content query`)     | 1.31 s/call  | 1.32 s/call  |
+| `media_thumbnail` (`content read`) | 1.30 s/call  | 1.31 s/call  |
+| `list_media`                       | 2.11 s       | 2.21 s       |
+| pull 98.7 MB                       | 35.6 MB/s    | 37.1 MB/s    |
+| 6 thumbnails in parallel           | 1.38 s total | –            |
+
+Same device-side costs as stage 1; the gain is "works without adb installed".
+Cancel mid-file over USB: stopped after 1 MiB of an 8.4 MB video, connection stays usable.

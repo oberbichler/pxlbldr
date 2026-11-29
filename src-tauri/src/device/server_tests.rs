@@ -1,9 +1,13 @@
 //! Framing tests (in-memory duplex) and end-to-end tests of `AdbServerDevice` against a fake
 //! adb server on a local TCP port.
 use super::*;
+use crate::device::Device;
+use crate::device::common::*;
+use crate::device::service::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 use tokio::net::TcpListener;
 

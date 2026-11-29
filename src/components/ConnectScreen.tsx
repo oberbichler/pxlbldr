@@ -140,22 +140,33 @@ function AdbMissing({ error, notFound, onPickAdb, onRetry }: {
   };
   return (
     <>
-      <Chip tone="bad">{notFound ? "adb nicht gefunden" : "adb-Fehler"}</Chip>
+      <Chip tone="bad">{notFound ? "Kein Zugriff auf das Handy" : "Verbindungsfehler"}</Chip>
       <PhoneCableArt />
-      <h1 className="connect-title">{notFound ? "adb wird benötigt" : "adb antwortet nicht"}</h1>
-      <p className="connect-lead">
-        pxlbldr spricht über <code>adb</code> (Android Platform-Tools) mit dem Handy. Installiere es im Terminal
-        mit Homebrew:
-      </p>
-      <div className="command">
-        <code>{BREW}</code>
-        <button type="button" onClick={copy} title="In die Zwischenablage kopieren">
-          {copied ? "Kopiert ✓" : "Kopieren"}
-        </button>
-      </div>
-      <p className="connect-lead muted">Oder gib das <code>adb</code>-Programm direkt an, falls es woanders liegt.</p>
+      {notFound ? (
+        <>
+          <h1 className="connect-title">adb wird benötigt</h1>
+          <p className="connect-lead">
+            pxlbldr kann das Handy auf diesem Mac nicht direkt über USB ansprechen und findet auch
+            kein <code>adb</code> (Android Platform-Tools). Installiere es im Terminal mit Homebrew:
+          </p>
+          <div className="command">
+            <code>{BREW}</code>
+            <button type="button" onClick={copy} title="In die Zwischenablage kopieren">
+              {copied ? "Kopiert ✓" : "Kopieren"}
+            </button>
+          </div>
+          <p className="connect-lead muted">Oder gib das <code>adb</code>-Programm direkt an, falls es woanders liegt.</p>
+        </>
+      ) : (
+        <>
+          <h1 className="connect-title">Handy antwortet nicht</h1>
+          <p className="connect-lead">
+            Die Geräteliste konnte nicht gelesen werden. Stecke das Kabel neu an und prüfe erneut.
+          </p>
+        </>
+      )}
       <div className="connect-actions">
-        <button type="button" onClick={onPickAdb}>adb auswählen …</button>
+        {notFound && <button type="button" onClick={onPickAdb}>adb auswählen …</button>}
         <button type="button" className="primary" onClick={onRetry}>Erneut prüfen</button>
       </div>
       {!notFound && <p className="connect-error">{error}</p>}

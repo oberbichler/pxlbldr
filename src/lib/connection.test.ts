@@ -29,6 +29,7 @@ describe("connectionView", () => {
     expect(indicator(v, devices)).toEqual({ tone: "ok", text: "Verbunden über adb · Pixel A" });
     expect(indicator(v, devices, "adb-cli").text).toBe("Verbunden über adb · Pixel A");
     expect(indicator(v, devices, "adb-server").text).toBe("Verbunden über adb-Dienst · Pixel A");
+    expect(indicator(v, devices, "usb").text).toBe("Verbunden über USB (ohne adb) · Pixel A");
   });
 
   it("one unauthorized device: waiting", () => {

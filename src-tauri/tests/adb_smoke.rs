@@ -1,9 +1,12 @@
-//! READ-ONLY smoke tests against a real phone, run against BOTH backends (adb CLI and adb
-//! server socket). Never writes to the device (no `trash`).
+//! READ-ONLY smoke tests against a real phone, run against every backend (adb CLI, adb server
+//! socket, direct USB). Never writes to the device (no `trash`), except the explicitly gated
+//! probe tests at the end.
 //! Run: `PXLBLDR_SERIAL=<serial> cargo test --test adb_smoke -- --ignored --nocapture`
+//! The `usb_*` tests need the adb server STOPPED (`adb kill-server`): it owns the USB interface.
 use pxlbldr_lib::device::server::{self, server_port};
 use pxlbldr_lib::device::{
-    AdbDevice, AdbServerDevice, Device, DeviceError, RawMedia, list_devices, locate_adb,
+    AdbDevice, AdbServerDevice, Device, DeviceError, DeviceState, RawMedia, UsbDevice,
+    list_devices, locate_adb, usb,
 };
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,6 +22,10 @@ fn cli() -> AdbDevice {
 
 fn srv() -> AdbServerDevice {
     AdbServerDevice::new(serial(), server_port(), locate_adb(None).ok())
+}
+
+fn usb_dev() -> UsbDevice {
+    UsbDevice::new(serial())
 }
 
 async fn check_pull<D: Device>(dev: &D, m: &RawMedia, dir: &std::path::Path) -> Vec<u8> {
@@ -187,12 +194,8 @@ async fn adb_smoke_both_backends() {
     ));
 }
 
-/// Server pull: cancel mid-file stops promptly with `Cancelled` (read-only).
-#[tokio::test]
-#[ignore]
-async fn server_pull_cancel_mid_file() {
-    let dev = srv();
-    let media = dev.list_media().await.expect("list_media");
+/// Cancel mid-file stops promptly with `Cancelled` (read-only).
+async fn cancel_mid_file<D: Device>(dev: &D, media: &[RawMedia]) {
     let big = media
         .iter()
         .filter(|m| m.size > 8 << 20)
@@ -215,13 +218,21 @@ async fn server_pull_cancel_mid_file() {
         )
         .await;
     println!(
-        "cancel {} ({} bytes) after {} bytes: {r:?}",
+        "  cancel {} ({} bytes) after {} bytes: {r:?}",
         big.path,
         big.size,
         last.load(Ordering::SeqCst)
     );
     assert!(matches!(r, Err(DeviceError::Cancelled)));
     assert!(last.load(Ordering::SeqCst) < 2 << 20);
+}
+
+#[tokio::test]
+#[ignore]
+async fn server_pull_cancel_mid_file() {
+    let dev = srv();
+    let media = dev.list_media().await.expect("list_media");
+    cancel_mid_file(&dev, &media).await;
 }
 
 async fn time<F: std::future::Future>(f: impl Fn() -> F, n: usize) -> Duration {
@@ -318,18 +329,154 @@ async fn speed_comparison() {
     );
 }
 
+/// Timings of one backend (read-only).
+async fn speeds<D: Device>(label: &str, dev: &D, media: &[RawMedia]) {
+    let jpeg = media
+        .iter()
+        .find(|m| m.rel_dir == "DCIM/Camera/" && m.mime == "image/jpeg")
+        .unwrap();
+    const N: usize = 20;
+    let t = time(|| async { dev.stat_hash(&jpeg.path).await.unwrap() }, N).await;
+    println!("  [{label}] stat_hash: {:?}/call", t / N as u32);
+    let t = time(
+        || async { dev.read_head(&jpeg.path, 65536).await.unwrap() },
+        N,
+    )
+    .await;
+    println!("  [{label}] read_head 64 KiB: {:?}/call", t / N as u32);
+    let t = time(|| async { dev.is_trashed(jpeg.id).await.unwrap() }, 5).await;
+    println!("  [{label}] is_trashed: {:?}/call", t / 5);
+    let t = time(|| async { dev.list_media().await.unwrap() }, 1).await;
+    println!("  [{label}] list_media: {t:?}");
+    let t = time(
+        || async { dev.media_thumbnail(jpeg.id, false).await.unwrap() },
+        N,
+    )
+    .await;
+    println!("  [{label}] media_thumbnail: {:?}/call", t / N as u32);
+    let big = media
+        .iter()
+        .filter(|m| m.size <= 100_000_000)
+        .max_by_key(|m| m.size)
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let t = time(
+        || async { dev.pull(&big.path, &dir.path().join("big")).await.unwrap() },
+        1,
+    )
+    .await;
+    let mb = big.size as f64 / 1e6;
+    println!(
+        "  [{label}] pull {:.1} MB: {t:?} ({:.1} MB/s)",
+        mb,
+        mb / t.as_secs_f64()
+    );
+}
+
+/// Direct USB (adb server must be stopped): every read-only check, cancel, speeds; then the
+/// USB connection is released, the adb server is started and must report the identical
+/// listing (parity) — leaving the server running as before.
+#[tokio::test]
+#[ignore]
+async fn usb_smoke_then_server_parity() {
+    assert!(
+        server::running_server_version(server_port()).await.is_err(),
+        "stop the adb server first (adb kill-server): it owns the USB interface"
+    );
+    let t = Instant::now();
+    let devs = usb::hub().list_devices().await.expect("usb list_devices");
+    println!("usb devices ({:?}): {devs:?}", t.elapsed());
+    let me = devs
+        .iter()
+        .find(|d| d.serial == serial())
+        .expect("phone listed over USB");
+    assert_eq!(
+        me.state,
+        DeviceState::Device,
+        "not authorized: the phone asks „USB-Debugging zulassen?“"
+    );
+
+    let dev = usb_dev();
+    let a = smoke("usb", &dev).await;
+    cancel_mid_file(&dev, &a).await;
+    // Thumbnail workers: several streams in parallel over the one connection.
+    let ids: Vec<u64> = a
+        .iter()
+        .filter(|m| m.mime == "image/jpeg")
+        .take(6)
+        .map(|m| m.id)
+        .collect();
+    let t = Instant::now();
+    let tasks: Vec<_> = ids
+        .iter()
+        .map(|&id| tokio::spawn(async move { usb_dev().media_thumbnail(id, false).await }))
+        .collect();
+    for t in tasks {
+        let r = t.await.unwrap();
+        assert!(
+            r.expect("parallel thumbnail")
+                .starts_with(&[0xFF, 0xD8, 0xFF])
+        );
+    }
+    println!("  ok 6 parallel thumbnails in {:?}", t.elapsed());
+    let ghost = UsbDevice::new("NOPE-NOT-A-SERIAL");
+    assert!(matches!(
+        ghost.list_media().await,
+        Err(DeviceError::Disconnected)
+    ));
+    speeds("usb", &dev, &a).await;
+
+    // Hand the phone to the adb server and compare.
+    usb::hub().disconnect_all().await;
+    let s = srv();
+    let b = smoke("adb-server", &s).await;
+    assert_eq!(a.len(), b.len(), "same count");
+    assert_eq!(a, b, "identical listing usb vs adb-server");
+    let sdevs = server::list_devices(server_port(), None).await.unwrap();
+    let sme = sdevs.iter().find(|d| d.serial == serial()).unwrap();
+    assert_eq!(sme.model, me.model, "same model spelling");
+    speeds("adb-server", &s, &b).await;
+}
+
 /// WRITES to the phone: moves ONE probe image to the Android trash via the adb-server backend.
 /// Runs only when PXLBLDR_TRASH_PROBE_ID is set, and refuses unless that id's path is the
 /// controller-pushed probe file `/storage/emulated/0/Pictures/pxlbldr-probe.jpg`.
 #[tokio::test]
 #[ignore]
 async fn server_trash_probe_only() {
-    let Ok(id) = std::env::var("PXLBLDR_TRASH_PROBE_ID") else { return };
+    let Ok(id) = std::env::var("PXLBLDR_TRASH_PROBE_ID") else {
+        return;
+    };
     let id: u64 = id.parse().expect("numeric id");
     let dev = srv();
     let media = dev.list_media().await.expect("list");
     let item = media.iter().find(|m| m.id == id).expect("probe id listed");
-    assert_eq!(item.path, "/storage/emulated/0/Pictures/pxlbldr-probe.jpg", "refusing: not the probe");
+    assert_eq!(
+        item.path, "/storage/emulated/0/Pictures/pxlbldr-probe.jpg",
+        "refusing: not the probe"
+    );
+    assert!(!dev.is_trashed(id).await.unwrap());
+    dev.trash(id).await.expect("trash");
+    assert!(dev.is_trashed(id).await.unwrap(), "not confirmed in trash");
+}
+
+/// WRITES to the phone: USB twin of `server_trash_probe_only` (same guard). Runs only when
+/// PXLBLDR_TRASH_PROBE_ID is set and refuses unless that id's path is the controller-pushed
+/// probe file `/storage/emulated/0/Pictures/pxlbldr-probe.jpg`. Needs the adb server stopped.
+#[tokio::test]
+#[ignore]
+async fn usb_trash_probe_only() {
+    let Ok(id) = std::env::var("PXLBLDR_TRASH_PROBE_ID") else {
+        return;
+    };
+    let id: u64 = id.parse().expect("numeric id");
+    let dev = usb_dev();
+    let media = dev.list_media().await.expect("list");
+    let item = media.iter().find(|m| m.id == id).expect("probe id listed");
+    assert_eq!(
+        item.path, "/storage/emulated/0/Pictures/pxlbldr-probe.jpg",
+        "refusing: not the probe"
+    );
     assert!(!dev.is_trashed(id).await.unwrap());
     dev.trash(id).await.expect("trash");
     assert!(dev.is_trashed(id).await.unwrap(), "not confirmed in trash");

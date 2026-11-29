@@ -9,11 +9,14 @@ pub mod content;
 #[cfg(test)]
 pub mod fake;
 pub mod server;
+pub mod service;
+pub mod usb;
 
 pub use adb::{AdbDevice, list_devices, locate_adb, parse_devices};
 pub use backend::{AnyDevice, Backend};
 pub use content::{MEDIA_PROJECTION, parse_content_rows};
 pub use server::AdbServerDevice;
+pub use usb::UsbDevice;
 
 use std::future::Future;
 use std::path::Path;
@@ -78,6 +81,10 @@ pub enum DeviceError {
     AdbNotFound,
     #[error("device disconnected")]
     Disconnected,
+    /// Direct USB: the phone shows „USB-Debugging zulassen?“ and the user has not allowed
+    /// this computer yet.
+    #[error("USB debugging not allowed on the phone yet")]
+    Unauthorized,
     #[error("adb command failed: {0}")]
     Command(String),
     #[error("parse error: {0}")]

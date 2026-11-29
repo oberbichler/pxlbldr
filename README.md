@@ -1,27 +1,31 @@
 # pxlbldr
 
-macOS-App, die Fotos eines per USB verbundenen Google Pixel über `adb` auflistet, ausgewählte Fotos
+macOS-App, die Fotos eines per USB verbundenen Google Pixel über das adb-Protokoll (direkt per USB, ohne
+adb-Installation) auflistet, ausgewählte Fotos
 **byte-exakt und SHA-256-geprüft** in einen **neuen** Ordner exportiert und die geprüften Originale
 anschließend in den Android-Papierkorb verschiebt (30 Tage wiederherstellbar, nie endgültig gelöscht).
 
 ## Voraussetzungen
 
 - macOS
-- `brew install android-platform-tools` (stellt `adb` bereit)
 - Auf dem Pixel: Entwickleroptionen aktivieren und **USB-Debugging** einschalten.
 - Beim ersten Verbinden den Dialog **„USB-Debugging zulassen"** auf dem Handy bestätigen.
-  (Ein bestimmter USB-Modus wie „Dateiübertragung" ist für `adb` nicht nötig.)
-- Findet die App `adb` nicht, kann das Programm über **„adb auswählen …"** angegeben werden.
+  (Ein bestimmter USB-Modus wie „Dateiübertragung" ist nicht nötig.)
+- **`adb` ist optional**: Die App spricht direkt über USB mit dem Handy. Ist `adb` installiert
+  (`brew install android-platform-tools`), nutzt die App einen bereits laufenden adb-Dienst mit, und
+  `~/.android/adbkey` wird (nur lesend) verwendet – ein Mac, der adb schon freigegeben ist, braucht
+  dann keine neue Freigabe am Handy. Nur wenn USB nicht nutzbar ist und auch kein `adb` gefunden wird,
+  erscheint der Installationshinweis bzw. **„adb auswählen …"**.
 
 ## Verbindung
 
-- Die App fragt alle 2 s die Geräteliste beim adb-Dienst ab (wie `adb devices -l`); erst **zwei
+- Die App fragt alle 2 s die Geräteliste ab (USB bzw. adb-Dienst, wie `adb devices -l`); erst **zwei
   fehlgeschlagene Abfragen in Folge** gelten als Fehler (ein kurzer adb-Aussetzer trennt nichts).
 - **Kein bereites Handy**: Ein Verbindungsbildschirm zeigt den Live-Status („Suche nach Handy …“) und die
   vier Schritte (Entwickleroptionen aktivieren → USB-Debugging einschalten → per USB-Kabel verbinden →
   „USB-Debugging zulassen“ bestätigen, am besten „Immer von diesem Computer zulassen“).
-- **adb fehlt**: Erklärung mit kopierbarem Befehl `brew install android-platform-tools`, **„adb auswählen …“**
-  und **„Erneut prüfen“**.
+- **Weder USB-Zugriff noch adb**: Erklärung mit kopierbarem Befehl `brew install android-platform-tools`,
+  **„adb auswählen …“** und **„Erneut prüfen“** (bei funktionierendem USB erscheint dieser Hinweis nicht).
 - **Pro Gerät eine Karte**: „<Modell> wartet auf Freigabe“ (Handy entsperren und „Zulassen“ tippen),
   „Verbindung gestört“ (offline: Kabel ab- und wieder anstecken), andere adb-Zustände wörtlich. Geräte ohne
   Modellnamen (oft noch nicht freigegeben) heißen „Android-Gerät (<Seriennummer>)“.
@@ -37,17 +41,23 @@ anschließend in den Android-Papierkorb verschiebt (30 Tage wiederherstellbar, n
   geöffnet, solange eine Mediathek geladen ist – es erscheint als „Zu <Modell> wechseln“ im Hinweis bzw. in
   „Wechseln ▾“. Löschbefehle prüfen die Verbindung ohnehin unmittelbar vorher selbst; ein laufender Export
   beendet sich nach mehreren Verbindungsabbrüchen in Folge und zeigt sein Ergebnis wie gewohnt.
-- Unten in der Seitenleiste: **● Verbunden über adb-Dienst · <Modell>** (grün; „über adb“, wenn das
-  `adb`-Programm als Ausweichweg genutzt wird), **Wartet auf Freigabe** (gelb),
+- Unten in der Seitenleiste: **● Verbunden über USB (ohne adb) · <Modell>** (grün; „über adb-Dienst“, wenn
+  ein laufender adb-Dienst genutzt wird, „über adb“ beim `adb`-Programm als Ausweichweg),
+  **Wartet auf Freigabe** (gelb),
   **Getrennt** (grau).
 
 ## Technik
 
-- **Verbindung zum Handy**: Die App spricht direkt mit dem adb-Dienst (adb-Server, `localhost:5037`)
-  über dessen Socket-Protokoll – ohne für jeden Zugriff ein `adb`-Programm zu starten. Läuft der Dienst
-  nicht, wird er einmal mit `adb start-server` gestartet. Ist er trotzdem nicht erreichbar, nutzt die App
-  wie bisher das `adb`-Programm. Die Seitenleiste zeigt „Verbunden über adb-Dienst“ bzw. „über adb“.
-- **Dieselben Befehle auf beiden Wegen**: `content query` (Mediathek), `stat` + `sha256sum` (Prüfsumme auf
+- **Verbindung zum Handy** (in dieser Reihenfolge):
+  1. Läuft bereits ein **adb-Dienst** (adb-Server, `localhost:5037`), spricht die App über dessen
+     Socket-Protokoll mit dem Handy – der Dienst belegt die USB-Schnittstelle, er wird nie beendet.
+  2. Sonst spricht die App das adb-Protokoll **direkt über USB** (Rust-Bibliothek `nusb`, ohne `adb`):
+     Anmeldung per RSA-Schlüssel (`~/.android/adbkey`, sonst ein eigener Schlüssel `pxlbldr-adbkey` im
+     App-Datenordner), mehrere Datenströme parallel über eine Verbindung, Abziehen wird sofort erkannt.
+  3. Nur wenn USB nicht nutzbar ist (z. B. die Schnittstelle von einem anderen Programm belegt), startet
+     die App `adb start-server` bzw. nutzt das `adb`-Programm.
+  Die Seitenleiste zeigt „über USB (ohne adb)“, „über adb-Dienst“ bzw. „über adb“.
+- **Dieselben Befehle auf allen Wegen**: `content query` (Mediathek), `stat` + `sha256sum` (Prüfsumme auf
   dem Handy), `head -c` (EXIF), `content read` (Vorschaubilder), Datei-Übertragung per adb-sync (wie
   `adb pull -a`, Änderungszeit bleibt erhalten). Einziger Schreibzugriff bleibt
   `content update … --bind is_trashed:i:1` (Papierkorb).
@@ -68,6 +78,8 @@ cd src-tauri && cargo test                # Rust-Tests
 cargo clippy --all-targets -- -D warnings
 # Nur lesende Tests gegen ein echtes Handy:
 PXLBLDR_SERIAL=<seriennummer> cargo test -- --ignored
+# USB-Test (direkt über USB) nur bei gestopptem adb-Dienst (`adb kill-server`, App vorher beenden):
+PXLBLDR_SERIAL=<seriennummer> cargo test --test adb_smoke usb_smoke_then_server_parity -- --ignored --nocapture
 ```
 
 ## Bedienung

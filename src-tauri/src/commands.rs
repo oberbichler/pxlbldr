@@ -25,6 +25,7 @@ use tauri::http::{Request, Response};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, UriSchemeContext, UriSchemeResponder};
 
 pub const ADB_NOT_FOUND: &str = "adb wurde nicht gefunden. Bitte Android Platform-Tools installieren (brew install android-platform-tools) oder das Programm über „adb auswählen …“ angeben.";
+pub const UNAUTHORIZED: &str = "Am Handy „Zulassen“ tippen: Das Handy fragt „USB-Debugging zulassen?“ (am besten „Immer von diesem Computer zulassen“ ankreuzen).";
 pub const WRONG_DEVICE: &str = "Anderes Gerät verbunden – Löschen abgebrochen";
 pub const NOT_CONNECTED: &str = "Handy nicht verbunden – bitte anschließen und erneut versuchen.";
 pub const EXPORT_CANCELLED: &str = "Export wurde abgebrochen – es wird nichts gelöscht.";
@@ -45,6 +46,7 @@ pub fn device_error(e: &DeviceError) -> String {
     match e {
         DeviceError::AdbNotFound => ADB_NOT_FOUND.to_string(),
         DeviceError::Disconnected => "Das Handy ist nicht mehr verbunden.".to_string(),
+        DeviceError::Unauthorized => UNAUTHORIZED.to_string(),
         DeviceError::Command(s) => format!("adb-Befehl fehlgeschlagen: {s}"),
         DeviceError::Parse(s) => format!("Antwort des Handys nicht lesbar: {s}"),
         DeviceError::Cancelled => "Abgebrochen".to_string(),

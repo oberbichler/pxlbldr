@@ -32,9 +32,19 @@ libc = "0.2.191"
 tauri-plugin-dialog = "2.8.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 tauri-plugin-opener = "2.7.3"
+nusb = { version = "0.2.9", features = ["tokio"] }
+rsa = { version = "0.9", features = ["getrandom"] }
+base64 = "0.22"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+# RSA key generation/signing is unbearably slow unoptimized (tests, `tauri dev`).
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true
