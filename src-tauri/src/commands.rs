@@ -5,13 +5,15 @@
 //!   refuse unless the bound serial is connected (state `device`) and is the serial of the
 //!   currently loaded library.
 //! - A completed export can be moved to the trash at most once (it is taken out of the store).
+//! - A cancelled export is never moved to the trash ("Abbruch → nichts gelöscht").
 //! - Unknown entry ids fail the whole request before anything is done on the phone.
+//! - Exports and trash runs exclude each other; only one of each at a time.
 use crate::device::{self, AdbDevice, Device, DeviceError, DeviceInfo, DeviceState, RawMedia};
 use crate::export::plan::{create_export_dir, plan_targets};
 use crate::export::run::{ExportReport, FileOutcome, run_export};
 use crate::media::{Entry, build_entries, local_day};
 use crate::thumbs::{ThumbService, image_response, not_found, parse_thumb_uri};
-use crate::trash::{TrashReport, trash_items, trash_verified};
+use crate::trash::{TrashProgress, TrashReport, trash_items, trash_verified};
 use chrono::{Local, NaiveDate};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -21,15 +23,21 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::http::{Request, Response};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, UriSchemeContext, UriSchemeResponder};
 
-pub const ADB_NOT_FOUND: &str = "adb wurde nicht gefunden. Bitte Android Platform-Tools installieren oder Pfad in den Einstellungen setzen.";
+pub const ADB_NOT_FOUND: &str = "adb wurde nicht gefunden. Bitte Android Platform-Tools installieren (brew install android-platform-tools) oder das Programm über „adb auswählen …“ angeben.";
 pub const WRONG_DEVICE: &str = "Anderes Gerät verbunden – Löschen abgebrochen";
+pub const NOT_CONNECTED: &str = "Handy nicht verbunden – bitte anschließen und erneut versuchen.";
+pub const EXPORT_CANCELLED: &str = "Export wurde abgebrochen – es wird nichts gelöscht.";
 const NO_LIBRARY: &str = "Für dieses Gerät ist keine Bibliothek geladen. Bitte neu laden.";
 const EXPORT_RUNNING: &str = "Es läuft bereits ein Export";
+const EXPORT_RUNNING_NO_TRASH: &str =
+    "Es läuft gerade ein Export – bitte warten, bis er beendet ist.";
+const TRASH_RUNNING: &str = "Es wird gerade in den Papierkorb verschoben – bitte warten.";
 const EXPORT_UNKNOWN: &str = "Export nicht gefunden oder bereits in den Papierkorb verschoben";
 const NOTHING_SELECTED: &str = "Keine Einträge ausgewählt";
 
 pub const EVENT_PROGRESS: &str = "export-progress";
 pub const EVENT_DONE: &str = "export-done";
+pub const EVENT_TRASH_PROGRESS: &str = "trash-progress";
 
 /// German message for a device error.
 pub fn device_error(e: &DeviceError) -> String {
@@ -77,6 +85,8 @@ pub struct ExportSummary {
     pub verified_entry_ids: Vec<u64>,
     pub failed: Vec<FailedItem>,
     pub cancelled: bool,
+    /// The run stopped early because the phone was no longer reachable.
+    pub connection_lost: bool,
     pub manifest_finalized: bool,
 }
 
@@ -136,17 +146,22 @@ pub fn member_items(items: &HashMap<u64, RawMedia>, ids: &[u64]) -> Result<Vec<R
 }
 
 /// Device binding: `expected` must be connected and authorized (fresh `adb devices` listing)
-/// AND be the serial of the currently loaded library.
+/// AND be the serial of the currently loaded library. When no usable device is connected at
+/// all the error says so (`NOT_CONNECTED`), otherwise it is `WRONG_DEVICE`.
 pub fn check_device_binding(
     devices: &[DeviceInfo],
     expected: &str,
     current: Option<&str>,
 ) -> Result<(), String> {
-    let connected = devices
-        .iter()
-        .any(|d| d.serial == expected && d.state == DeviceState::Device);
-    if connected && current == Some(expected) {
+    let ready = |serial: &str| {
+        devices
+            .iter()
+            .any(|d| d.serial == serial && d.state == DeviceState::Device)
+    };
+    if ready(expected) && current == Some(expected) {
         Ok(())
+    } else if !devices.iter().any(|d| d.state == DeviceState::Device) {
+        Err(NOT_CONNECTED.to_string())
     } else {
         Err(WRONG_DEVICE.to_string())
     }
@@ -209,6 +224,7 @@ pub fn build_summary(
         verified_entry_ids,
         failed,
         cancelled: report.cancelled,
+        connection_lost: report.connection_lost,
         manifest_finalized: report.manifest_finalized,
     }
 }
@@ -224,26 +240,33 @@ pub fn unique_key(base: &str, taken: impl Fn(&str) -> bool) -> String {
         .expect("unbounded")
 }
 
-/// Core of `trash_export`: takes the stored export out (so it runs at most once), checks the
-/// device binding against the fresh `devices` listing, and only then trashes. On a failed
-/// check nothing was done on the phone, so the export is put back for a retry.
+/// Core of `trash_export`: takes the stored export out (so it runs at most once), refuses a
+/// cancelled export, checks the device binding against the fresh `devices` listing, and only
+/// then trashes. On a failed device check nothing was done on the phone, so the export is put
+/// back for a retry.
 pub async fn trash_export_with<D: Device>(
     exports: &Mutex<HashMap<String, StoredExport>>,
     export_id: &str,
     devices: Result<Vec<DeviceInfo>, String>,
     current_serial: Option<&str>,
     dev_for: impl FnOnce(&str) -> Arc<D>,
+    cancel: &AtomicBool,
+    on_progress: impl FnMut(TrashProgress),
 ) -> Result<TrashReport, String> {
     let stored = lock(exports)
         .remove(export_id)
         .ok_or_else(|| EXPORT_UNKNOWN.to_string())?;
+    if stored.report.cancelled {
+        // Spec: "Abbruch während des Kopierens → nichts gelöscht". Never trashable.
+        return Err(EXPORT_CANCELLED.to_string());
+    }
     let check = devices.and_then(|d| check_device_binding(&d, &stored.serial, current_serial));
     if let Err(e) = check {
         lock(exports).insert(export_id.to_string(), stored);
         return Err(e);
     }
     let dev = dev_for(&stored.serial);
-    Ok(trash_verified(&*dev, &stored.entries, &stored.report).await)
+    Ok(trash_verified(&*dev, &stored.entries, &stored.report, cancel, on_progress).await)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -270,6 +293,8 @@ pub struct AppState {
     adb_override: Mutex<Option<PathBuf>>,
     session: Mutex<Option<Arc<Session>>>,
     running: Mutex<Option<Running>>,
+    /// Cancel flag of the trash run in progress, if any.
+    trashing: Mutex<Option<Arc<AtomicBool>>>,
     exports: Mutex<HashMap<String, StoredExport>>,
 }
 
@@ -280,7 +305,34 @@ impl AppState {
             adb_override: Mutex::new(None),
             session: Mutex::new(None),
             running: Mutex::new(None),
+            trashing: Mutex::new(None),
             exports: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Claims the trash slot: refused while an export or another trash run is in progress.
+    /// The slot is released when the guard is dropped.
+    pub fn begin_trash(&self) -> Result<TrashGuard<'_>, String> {
+        let running = lock(&self.running);
+        if running.is_some() {
+            return Err(EXPORT_RUNNING_NO_TRASH.to_string());
+        }
+        let mut trashing = lock(&self.trashing);
+        if trashing.is_some() {
+            return Err(TRASH_RUNNING.to_string());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *trashing = Some(cancel.clone());
+        Ok(TrashGuard {
+            state: self,
+            cancel,
+        })
+    }
+
+    /// Asks the running trash (if any) to stop before its next item.
+    pub fn cancel_trash(&self) {
+        if let Some(c) = &*lock(&self.trashing) {
+            c.store(true, Ordering::SeqCst);
         }
     }
 
@@ -297,6 +349,18 @@ impl AppState {
         self.session()
             .filter(|s| s.serial == serial)
             .ok_or_else(|| NO_LIBRARY.to_string())
+    }
+}
+
+/// Holds the trash slot; releases it on drop.
+pub struct TrashGuard<'a> {
+    state: &'a AppState,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl Drop for TrashGuard<'_> {
+    fn drop(&mut self) {
+        *lock(&self.state.trashing) = None;
     }
 }
 
@@ -381,6 +445,9 @@ pub async fn start_export(
         if running.is_some() {
             return Err(EXPORT_RUNNING.to_string());
         }
+        if lock(&state.trashing).is_some() {
+            return Err(TRASH_RUNNING.to_string());
+        }
         let dir = create_export_dir(&parent, Local::now().naive_local())
             .map_err(|e| format!("Exportordner konnte nicht angelegt werden: {e}"))?;
         let name = dir
@@ -438,9 +505,11 @@ pub fn cancel_export(state: State<'_, AppState>, export_id: String) -> Result<()
 
 #[tauri::command]
 pub async fn trash_export(
+    app: AppHandle,
     state: State<'_, AppState>,
     export_id: String,
 ) -> Result<TrashReport, String> {
+    let guard = state.begin_trash()?;
     let adb = state.adb()?;
     let devices = device::list_devices(&adb)
         .await
@@ -452,16 +521,22 @@ pub async fn trash_export(
         devices,
         current.as_deref(),
         |serial| Arc::new(AdbDevice::new(adb.clone(), serial)),
+        &guard.cancel,
+        |p| {
+            let _ = app.emit(EVENT_TRASH_PROGRESS, &p);
+        },
     )
     .await
 }
 
 #[tauri::command]
 pub async fn trash_entries(
+    app: AppHandle,
     state: State<'_, AppState>,
     serial: String,
     entry_ids: Vec<u64>,
 ) -> Result<TrashReport, String> {
+    let guard = state.begin_trash()?;
     let adb = state.adb()?;
     let devices = device::list_devices(&adb)
         .await
@@ -475,7 +550,16 @@ pub async fn trash_entries(
         &entry_ids,
     )?;
     // `session.dev` is bound to `session.serial`, which the check proved equals `serial`.
-    Ok(trash_items(&*session.dev, &members).await)
+    Ok(trash_items(&*session.dev, &members, &guard.cancel, |p| {
+        let _ = app.emit(EVENT_TRASH_PROGRESS, &p);
+    })
+    .await)
+}
+
+/// Stops the running trash before its next item; a no-op when none is running.
+#[tauri::command]
+pub fn cancel_trash(state: State<'_, AppState>) {
+    state.cancel_trash();
 }
 
 #[tauri::command]
@@ -649,6 +733,7 @@ mod tests {
             export_dir: PathBuf::from("/x/E"),
             results,
             cancelled,
+            connection_lost: false,
             manifest_finalized: true,
         }
     }
@@ -689,17 +774,31 @@ mod tests {
             dev(SERIAL, DeviceState::Device),
         ];
         assert!(check_device_binding(&both, SERIAL, Some(SERIAL)).is_ok());
-        for (devices, current) in [
-            (vec![dev("OTHER", DeviceState::Device)], Some(SERIAL)),
-            (vec![dev(SERIAL, DeviceState::Unauthorized)], Some(SERIAL)),
-            (vec![dev(SERIAL, DeviceState::Offline)], Some(SERIAL)),
-            (vec![], Some(SERIAL)),
-            (connected(), Some("OTHER")),
-            (connected(), None),
+        for (devices, current, want) in [
+            (
+                vec![dev("OTHER", DeviceState::Device)],
+                Some(SERIAL),
+                WRONG_DEVICE,
+            ),
+            (connected(), Some("OTHER"), WRONG_DEVICE),
+            (connected(), None, WRONG_DEVICE),
+            // No usable phone at all: "not connected", not "other device".
+            (vec![], Some(SERIAL), NOT_CONNECTED),
+            (
+                vec![dev(SERIAL, DeviceState::Unauthorized)],
+                Some(SERIAL),
+                NOT_CONNECTED,
+            ),
+            (
+                vec![dev(SERIAL, DeviceState::Offline)],
+                Some(SERIAL),
+                NOT_CONNECTED,
+            ),
+            (vec![], None, NOT_CONNECTED),
         ] {
             assert_eq!(
                 check_device_binding(&devices, SERIAL, current).unwrap_err(),
-                WRONG_DEVICE
+                want
             );
         }
     }
@@ -786,6 +885,7 @@ mod tests {
             "verifiedEntryIds",
             "failed",
             "cancelled",
+            "connectionLost",
             "manifestFinalized",
         ] {
             assert!(v.get(k).is_some(), "{k}");
@@ -843,10 +943,41 @@ mod tests {
 
     // --- trash_export -------------------------------------------------------------------
 
+    /// `trash_export_with` without cancel and progress.
+    async fn tx<D: Device>(
+        exports: &Mutex<HashMap<String, StoredExport>>,
+        export_id: &str,
+        devices: Result<Vec<DeviceInfo>, String>,
+        current_serial: Option<&str>,
+        dev_for: impl FnOnce(&str) -> Arc<D>,
+    ) -> Result<TrashReport, String> {
+        let cancel = AtomicBool::new(false);
+        trash_export_with(
+            exports,
+            export_id,
+            devices,
+            current_serial,
+            dev_for,
+            &cancel,
+            |_| {},
+        )
+        .await
+    }
+
     /// Exports `ids` from `d` for real and stores the result under "E".
     async fn stored(
         d: &FakeDevice,
         ids: &[u64],
+    ) -> (Mutex<HashMap<String, StoredExport>>, tempfile::TempDir) {
+        stored_with(d, ids, &AtomicBool::new(false), |_| {}).await
+    }
+
+    /// Like `stored`, with the export's cancel flag and progress callback.
+    async fn stored_with(
+        d: &FakeDevice,
+        ids: &[u64],
+        cancel: &AtomicBool,
+        on_progress: impl FnMut(Progress),
     ) -> (Mutex<HashMap<String, StoredExport>>, tempfile::TempDir) {
         let (entries, items) = library(d).await;
         let sel = select_entries(&entries, ids).unwrap();
@@ -855,7 +986,7 @@ mod tests {
         let plan = plan_targets(&members.into_iter().map(|m| (m, day)).collect::<Vec<_>>());
         let tmp = tempfile::tempdir().unwrap();
         let dir = create_export_dir(tmp.path(), Utc::now().naive_utc()).unwrap();
-        let report = run_export(d, plan, &dir, &AtomicBool::new(false), |_| {}).await;
+        let report = run_export(d, plan, &dir, cancel, on_progress).await;
         let map = HashMap::from([(
             "E".to_string(),
             StoredExport {
@@ -872,13 +1003,12 @@ mod tests {
         let d = Arc::new(phone());
         let (exports, _tmp) = stored(&d, &[1, 3]).await;
         let other = Ok(vec![dev("OTHER", DeviceState::Device)]);
-        let r = trash_export_with(&exports, "E", other, Some("OTHER"), |_| d.clone()).await;
+        let r = tx(&exports, "E", other, Some("OTHER"), |_| d.clone()).await;
         assert_eq!(r.unwrap_err(), WRONG_DEVICE);
         // Library of another device loaded while ours is connected: also refused.
-        let r =
-            trash_export_with(&exports, "E", Ok(connected()), Some("OTHER"), |_| d.clone()).await;
+        let r = tx(&exports, "E", Ok(connected()), Some("OTHER"), |_| d.clone()).await;
         assert_eq!(r.unwrap_err(), WRONG_DEVICE);
-        let r = trash_export_with(&exports, "E", Err("adb weg".into()), Some(SERIAL), |_| {
+        let r = tx(&exports, "E", Err("adb weg".into()), Some(SERIAL), |_| {
             d.clone()
         })
         .await;
@@ -892,7 +1022,7 @@ mod tests {
         let d = Arc::new(phone());
         let (exports, _tmp) = stored(&d, &[1, 3]).await;
         let mut bound_to = String::new();
-        let r = trash_export_with(&exports, "E", Ok(connected()), Some(SERIAL), |s| {
+        let r = tx(&exports, "E", Ok(connected()), Some(SERIAL), |s| {
             bound_to = s.to_string();
             d.clone()
         })
@@ -906,14 +1036,99 @@ mod tests {
         on_phone.sort();
         assert_eq!(on_phone, vec![1, 3, 4]);
         // Second call: export is gone.
-        let again =
-            trash_export_with(&exports, "E", Ok(connected()), Some(SERIAL), |_| d.clone()).await;
+        let again = tx(&exports, "E", Ok(connected()), Some(SERIAL), |_| d.clone()).await;
         assert_eq!(again.unwrap_err(), EXPORT_UNKNOWN);
         assert!(
-            trash_export_with(&exports, "nope", Ok(connected()), Some(SERIAL), |_| d
+            tx(&exports, "nope", Ok(connected()), Some(SERIAL), |_| d
                 .clone())
             .await
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn cancelled_export_is_never_trashed() {
+        let d = Arc::new(phone());
+        let cancel = AtomicBool::new(false);
+        let (exports, _tmp) = stored_with(&d, &[1, 2, 3], &cancel, |p| {
+            if p.done == 1 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        })
+        .await;
+        {
+            let ex = lock(&exports);
+            let r = &ex["E"].report;
+            assert!(r.cancelled);
+            // Item 1 was verified before the cancel — still must not be trashed.
+            assert!(matches!(r.results[0].1, FileOutcome::Verified { .. }));
+        }
+        let r = tx(&exports, "E", Ok(connected()), Some(SERIAL), |_| d.clone()).await;
+        assert_eq!(r.unwrap_err(), EXPORT_CANCELLED);
+        assert!(d.trashed_ids().is_empty());
+    }
+
+    #[tokio::test]
+    async fn trash_export_reports_not_connected_and_allows_retry() {
+        let d = Arc::new(phone());
+        let (exports, _tmp) = stored(&d, &[1]).await;
+        let r = tx(&exports, "E", Ok(vec![]), Some(SERIAL), |_| d.clone()).await;
+        assert_eq!(r.unwrap_err(), NOT_CONNECTED);
+        assert!(d.trashed_ids().is_empty());
+        // Plugged back in: the retry works.
+        let r = tx(&exports, "E", Ok(connected()), Some(SERIAL), |_| d.clone())
+            .await
+            .unwrap();
+        assert_eq!(r.trashed, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn trash_export_passes_cancel_and_progress() {
+        let d = Arc::new(phone());
+        let (exports, _tmp) = stored(&d, &[1, 2]).await;
+        let cancel = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let r = trash_export_with(
+            &exports,
+            "E",
+            Ok(connected()),
+            Some(SERIAL),
+            |_| d.clone(),
+            &cancel,
+            |p| {
+                seen.push(p.done);
+                if p.done == 1 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(r.cancelled);
+        assert_eq!(r.trashed, vec![1]);
+        assert_eq!(seen, vec![0, 1]);
+        assert_eq!(d.trashed_ids(), vec![1]);
+    }
+
+    #[test]
+    fn trash_is_refused_while_export_runs_and_runs_one_at_a_time() {
+        let st = AppState::new(PathBuf::from("/nonexistent"));
+        *lock(&st.running) = Some(Running {
+            export_id: "E".into(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+        assert_eq!(st.begin_trash().err().unwrap(), EXPORT_RUNNING_NO_TRASH);
+        *lock(&st.running) = None;
+
+        let g = st.begin_trash().unwrap();
+        assert_eq!(st.begin_trash().err().unwrap(), TRASH_RUNNING);
+        st.cancel_trash();
+        assert!(g.cancel.load(Ordering::SeqCst));
+        drop(g);
+        let g = st.begin_trash().unwrap();
+        assert!(!g.cancel.load(Ordering::SeqCst));
+        drop(g);
+        // No trash running: cancel is a harmless no-op.
+        st.cancel_trash();
     }
 }

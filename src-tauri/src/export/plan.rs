@@ -8,6 +8,8 @@ pub struct PlannedFile {
     pub item_id: u64,
     pub remote_path: String,
     pub rel_target: PathBuf,
+    /// Size as listed (used to compute the progress total up front).
+    pub size: u64,
 }
 
 pub fn create_export_dir(parent: &Path, now: NaiveDateTime) -> std::io::Result<PathBuf> {
@@ -54,6 +56,7 @@ pub fn plan_targets(items: &[(RawMedia, NaiveDate)]) -> Vec<PlannedFile> {
                 item_id: m.id,
                 remote_path: m.path.clone(),
                 rel_target: dir.join(candidate),
+                size: m.size,
             }
         })
         .collect()
@@ -168,5 +171,6 @@ mod tests {
         assert_eq!(p[1].rel_target, PathBuf::from("2025/2025-01-05/IMG.jpg"));
         assert_eq!(p[0].item_id, 1);
         assert_eq!(p[0].remote_path, m1.path);
+        assert_eq!(p[0].size, m1.size);
     }
 }

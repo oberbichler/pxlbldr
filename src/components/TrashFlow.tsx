@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
-import type { Entry, TrashReport } from "../types";
-import { trashEntries } from "../api";
-import { errorText, notExportedWarning, trashEntriesQuestion } from "../lib/format";
+import type { Entry, TrashProgress, TrashReport } from "../types";
+import { cancelTrash, trashEntries, withTrashProgress } from "../api";
+import { STORAGE_HINT, errorText, notExportedWarning, trashEntriesQuestion } from "../lib/format";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { TrashResult } from "./TrashResult";
 
@@ -18,6 +18,9 @@ interface Props {
 /** "In den Papierkorb" without export: confirm (with warning) → trashEntries → result. */
 export function TrashFlow({ serial, entries, exported, onError, onClose }: Props) {
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<TrashProgress | null>(null);
+  const [aborting, setAborting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<TrashReport | null>(null);
   const inFlight = useRef(false); // synchronous guard against double confirm
 
@@ -38,12 +41,21 @@ export function TrashFlow({ serial, entries, exported, onError, onClose }: Props
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
+    setError(null);
+    setProgress(null);
+    setAborting(false);
     try {
-      setReport(await trashEntries(serial, entries.map((e) => e.id)));
+      setReport(await withTrashProgress(setProgress, () => trashEntries(serial, entries.map((e) => e.id))));
     } catch (e) {
-      onError(errorText(e));
-      onClose(true);
+      // The backend fails only before touching the phone: keep the dialog open for a retry.
+      setError(errorText(e));
+      setBusy(false);
+      inFlight.current = false;
     }
+  };
+  const abort = () => {
+    setAborting(true);
+    cancelTrash().catch((e) => onError(errorText(e)));
   };
 
   return (
@@ -51,11 +63,16 @@ export function TrashFlow({ serial, entries, exported, onError, onClose }: Props
       title="In den Papierkorb"
       confirmLabel="In den Papierkorb verschieben"
       warning={notExported > 0 ? notExportedWarning(notExported) : null}
+      error={error}
       busy={busy}
+      progress={progress}
+      onAbort={abort}
+      aborting={aborting}
       onConfirm={confirm}
       onCancel={() => onClose(false)}
     >
       <p>{trashEntriesQuestion(entries.length, size)}</p>
+      <p className="muted">{STORAGE_HINT}</p>
     </ConfirmDialog>
   );
 }

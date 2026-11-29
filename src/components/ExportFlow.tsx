@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { Entry, ExportSummary, Progress, TrashReport } from "../types";
-import { cancelExport, onExportDone, onExportProgress, startExport, trashExport } from "../api";
-import { errorText, exportSummaryLine, trashExportQuestion } from "../lib/format";
+import type { Entry, ExportSummary, Progress, TrashProgress, TrashReport } from "../types";
+import {
+  cancelExport, cancelTrash, onExportDone, onExportProgress, startExport, trashExport, withTrashProgress,
+} from "../api";
+import {
+  STORAGE_HINT, errorText, exportSummaryLine, formatCount, groupFailures, trashExportQuestion,
+} from "../lib/format";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ProgressPanel } from "./ProgressPanel";
 import { TrashResult } from "./TrashResult";
@@ -32,7 +36,7 @@ type Step =
   | { kind: "picking" }
   | { kind: "running" }
   | { kind: "summary"; summary: ExportSummary }
-  | { kind: "confirm"; summary: ExportSummary }
+  | { kind: "confirm"; summary: ExportSummary; error?: string }
   | { kind: "trashing"; summary: ExportSummary }
   | { kind: "trashed"; report: TrashReport };
 
@@ -52,6 +56,8 @@ export function ExportFlow({ mode, serial, entries, onExported, onError, onClose
   const [step, setStep] = useState<Step>({ kind: "picking" });
   const [progress, setProgress] = useState<Progress | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [trashProgress, setTrashProgress] = useState<TrashProgress | null>(null);
+  const [trashAborting, setTrashAborting] = useState(false);
   const exportIdRef = useRef<string | null>(null);
   const trashInFlight = useRef(false); // synchronous guard: trashExport at most once
   const started = useRef(false);
@@ -127,14 +133,23 @@ export function ExportFlow({ mode, serial, entries, onExported, onError, onClose
   const doTrash = async (summary: ExportSummary) => {
     if (trashInFlight.current) return;
     trashInFlight.current = true;
+    setTrashProgress(null);
+    setTrashAborting(false);
     setStep({ kind: "trashing", summary });
     try {
-      const report = await trashExport(summary.exportId);
+      const report = await withTrashProgress(setTrashProgress, () => trashExport(summary.exportId));
       setStep({ kind: "trashed", report });
     } catch (e) {
-      onError(errorText(e));
-      onClose(true);
+      // The backend fails only before touching the phone and keeps the export for a retry
+      // (e.g. phone unplugged): stay in the confirm dialog.
+      trashInFlight.current = false;
+      setStep({ kind: "confirm", summary, error: errorText(e) });
     }
+  };
+
+  const abortTrash = () => {
+    setTrashAborting(true);
+    cancelTrash().catch((e) => onError(errorText(e)));
   };
 
   switch (step.kind) {
@@ -166,10 +181,15 @@ export function ExportFlow({ mode, serial, entries, onExported, onError, onClose
           title="Vom Handy löschen"
           confirmLabel="In den Papierkorb verschieben"
           busy={step.kind === "trashing"}
+          error={step.kind === "confirm" ? step.error : null}
+          progress={trashProgress}
+          onAbort={abortTrash}
+          aborting={trashAborting}
           onConfirm={() => doTrash(step.summary)}
           onCancel={() => onClose(false)}
         >
           <p>{trashExportQuestion(step.summary.verifiedEntryIds.length)}</p>
+          <p className="muted">{STORAGE_HINT}</p>
         </ConfirmDialog>
       );
     case "trashed":
@@ -197,16 +217,27 @@ function ExportSummaryPanel({ summary, offerTrash, canTrash, onReveal, onTrash, 
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-label="Export abgeschlossen">
       <div className="dialog">
-        <h2>{summary.cancelled ? "Export abgebrochen" : "Export abgeschlossen"}</h2>
+        <h2>{summary.cancelled ? "Export abgebrochen" : summary.connectionLost ? "Export unterbrochen" : "Export abgeschlossen"}</h2>
         <p>{exportSummaryLine(summary)}</p>
+        {summary.connectionLost && (
+          <p className="warning">
+            Die Verbindung zum Handy ist abgerissen – der Export wurde beendet. Bitte Handy anschließen und die
+            fehlenden Elemente erneut exportieren.
+          </p>
+        )}
         <p className="path" title={summary.exportDir}>{summary.exportDir}</p>
         {!summary.manifestFinalized && (
           <p className="warning">Protokolldatei konnte nicht abgeschlossen werden.</p>
         )}
         {summary.failed.length > 0 && (
           <ul className="item-list">
-            {summary.failed.map((f, i) => (
-              <li key={i}><strong>{f.name}</strong> – {f.reason}</li>
+            {groupFailures(summary.failed).map((g) => (
+              <li key={g.reason}>
+                {g.count === 1
+                  ? <><strong>{g.names[0]}</strong> – {g.reason}</>
+                  : <><strong>{formatCount(g.count)}×</strong> {g.reason}
+                    <span className="muted"> (z. B. {g.names.join(", ")})</span></>}
+              </li>
             ))}
           </ul>
         )}

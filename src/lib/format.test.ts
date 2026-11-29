@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Entry, ExportSummary } from "../types";
 import {
   baseName, classifyTrashed, deviceMessage, errorText, exportSummaryLine, formatBytes, formatCount,
-  libraryLine, notExportedWarning, pickSerial, selectionLine, skippedItems, trashEntriesQuestion,
-  trashExportQuestion, trashResultLine,
+  groupFailures, libraryLine, notExportedWarning, pickSerial, progressLine, selectionLine, skippedItems,
+  trashEntriesQuestion, trashExportQuestion, trashResultLine,
 } from "./format";
 
 function e(id: number, members: number[] = [id], name = `p${id}.jpg`): Entry {
@@ -16,7 +16,7 @@ function e(id: number, members: number[] = [id], name = `p${id}.jpg`): Entry {
 function summary(over: Partial<ExportSummary> = {}): ExportSummary {
   return {
     exportId: "x", exportDir: "/tmp/x", verifiedEntryIds: [], failed: [], cancelled: false,
-    manifestFinalized: true, ...over,
+    connectionLost: false, manifestFinalized: true, ...over,
   };
 }
 
@@ -57,9 +57,25 @@ describe("export and trash texts", () => {
   });
   it("plain trash question and warning", () => {
     expect(trashEntriesQuestion(37, 412_000_000)).toMatch(/^37 Elemente \(412 MB\) in den Papierkorb/);
-    expect(notExportedWarning(5)).toBe("5 Elemente wurden nicht auf den Rechner kopiert.");
-    expect(notExportedWarning(1)).toBe("1 Element wurde nicht auf den Rechner kopiert.");
+    expect(notExportedWarning(5)).toBe("5 Elemente wurden in dieser Sitzung nicht kopiert und geprüft.");
+    expect(notExportedWarning(1)).toBe("1 Element wurde in dieser Sitzung nicht kopiert und geprüft.");
+    expect(notExportedWarning(1200)).toBe("1.200 Elemente wurden in dieser Sitzung nicht kopiert und geprüft.");
     expect(trashResultLine(3)).toBe("3 in den Papierkorb verschoben");
+  });
+  it("groups identical failure reasons", () => {
+    const lost = "Verbindung zum Handy verloren";
+    const failed = [
+      ...Array.from({ length: 2000 }, (_, i) => ({ name: `f${i}.jpg`, reason: lost })),
+      { name: "x.jpg", reason: "Prüfsumme stimmt nicht überein" },
+    ];
+    expect(groupFailures(failed)).toEqual([
+      { reason: lost, count: 2000, names: ["f0.jpg", "f1.jpg", "f2.jpg"] },
+      { reason: "Prüfsumme stimmt nicht überein", count: 1, names: ["x.jpg"] },
+    ]);
+    expect(groupFailures([])).toEqual([]);
+  });
+  it("progress line", () => {
+    expect(progressLine(12, 1400)).toBe("12 / 1.400");
   });
   it("counts an entry as moved only when all members were trashed", () => {
     const pair = e(1, [1, 2]);
@@ -72,7 +88,7 @@ describe("export and trash texts", () => {
   });
   it("names skipped items by entry or member id", () => {
     const entries = [e(1, [1, 2], "a.jpg"), e(3, [3], "b.jpg")];
-    expect(skippedItems(entries, { trashed: [], skipped: [[2, "x"], [3, "y"], [9, "z"]] })).toEqual([
+    expect(skippedItems(entries, { trashed: [], skipped: [[2, "x"], [3, "y"], [9, "z"]], cancelled: false })).toEqual([
       { name: "a.jpg", reason: "x" }, { name: "b.jpg", reason: "y" }, { name: "#9", reason: "z" },
     ]);
   });

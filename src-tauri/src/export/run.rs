@@ -27,6 +27,9 @@ pub struct ExportReport {
     pub export_dir: PathBuf,
     pub results: Vec<(u64, FileOutcome)>,
     pub cancelled: bool,
+    /// True when the run stopped after `MAX_CONSECUTIVE_DISCONNECTS` lost-connection failures in
+    /// a row; the files not attempted are reported as `Failed` with `CONNECTION_LOST`.
+    pub connection_lost: bool,
     /// True when `manifest.jsonl` was put in place (and its directory synced) at the end.
     pub manifest_finalized: bool,
 }
@@ -63,11 +66,71 @@ const MANIFEST_PARTIAL: &str = "manifest.jsonl.partial";
 const MANIFEST: &str = "manifest.jsonl";
 /// How many `_N` suffixes to try when the final name already exists at rename time.
 const MAX_SUFFIX: u32 = 100;
+/// Failure reason for a lost adb connection (also used for files skipped after the run stops).
+pub const CONNECTION_LOST: &str = "Verbindung zum Handy verloren";
+/// After this many lost-connection failures in a row the run stops (no further adb calls).
+pub const MAX_CONSECUTIVE_DISCONNECTS: usize = 5;
 
 fn device_reason(e: &DeviceError) -> String {
     match e {
-        DeviceError::Disconnected => "Verbindung zum Handy verloren".to_string(),
+        DeviceError::Disconnected => CONNECTION_LOST.to_string(),
         other => format!("Kopieren fehlgeschlagen: {other}"),
+    }
+}
+
+/// `sync_all` (F_FULLFSYNC on macOS) / `fsync` not supported by the filesystem (e.g. some
+/// network shares answer ENOTSUP or EINVAL).
+fn sync_unsupported(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL)
+    )
+}
+
+/// Decision for `sync_file`: `full` is the result of `sync_all`. If the filesystem does not
+/// support it, try plain `fsync`; if that is unsupported too, accept — the read-back hash
+/// from the final location still proves the content. Any other error is returned.
+fn sync_with_fallback(
+    full: std::io::Result<()>,
+    fsync: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match full {
+        Err(e) if sync_unsupported(&e) => match fsync() {
+            Err(e) if sync_unsupported(&e) => Ok(()),
+            other => other,
+        },
+        other => other,
+    }
+}
+
+/// Flush `f` to stable storage, falling back to `fsync` where F_FULLFSYNC is unsupported.
+fn sync_file(f: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    sync_with_fallback(f.sync_all(), || {
+        // SAFETY: `f` owns a valid open file descriptor for the duration of the call.
+        if unsafe { libc::fsync(f.as_raw_fd()) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    })
+}
+
+/// Test-only seam: runs right after a file was renamed into place, before the read-back.
+#[cfg(test)]
+mod hooks {
+    use std::cell::RefCell;
+    use std::path::Path;
+    type Hook = Box<dyn Fn(&Path)>;
+    thread_local! {
+        pub static AFTER_RENAME: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+    pub fn after_rename(p: &Path) {
+        AFTER_RENAME.with(|h| {
+            if let Some(f) = h.borrow().as_ref() {
+                f(p)
+            }
+        });
     }
 }
 
@@ -84,7 +147,7 @@ fn remove_quiet(p: &Path) {
 fn hash_file(path: &Path, sync: bool) -> std::io::Result<(u64, String)> {
     let mut f = std::fs::File::open(path)?;
     if sync {
-        f.sync_all()?;
+        sync_file(&f)?;
     }
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -184,6 +247,8 @@ async fn export_one<D: Device>(
         return Err("Zieldatei existiert bereits".to_string());
     };
     let final_abs = dir.join(&final_name);
+    #[cfg(test)]
+    hooks::after_rename(&final_abs);
 
     // From here on the final file is ours; any failure removes it again.
     let verified = async {
@@ -216,7 +281,7 @@ async fn export_one<D: Device>(
 
 /// fsync a directory so renames/creations inside it survive a crash.
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::File::open(dir)?.sync_all()
+    sync_file(&std::fs::File::open(dir)?)
 }
 
 /// Local mtime within ±2 s of the remote mtime (FAT/exFAT have 2 s resolution).
@@ -243,7 +308,7 @@ fn append_manifest(
     let mut buf = serde_json::to_vec(&line).map_err(std::io::Error::other)?;
     buf.push(b'\n');
     manifest.write_all(&buf)?;
-    manifest.sync_data()
+    sync_file(manifest)
 }
 
 pub async fn run_export<D: Device>(
@@ -261,13 +326,15 @@ pub async fn run_export<D: Device>(
         export_dir: export_dir.to_path_buf(),
         results: Vec::with_capacity(files.len()),
         cancelled: false,
+        connection_lost: false,
         manifest_finalized: false,
     };
+    // Total from the listed sizes, known up front so the progress bar is meaningful.
     let mut progress = Progress {
         done: 0,
         total: files.len(),
         bytes_done: 0,
-        bytes_total: 0,
+        bytes_total: files.iter().map(|f| f.size).sum(),
         current: String::new(),
     };
     on_progress(progress.clone());
@@ -296,38 +363,56 @@ pub async fn run_export<D: Device>(
         }
     };
 
+    let mut disconnects = 0usize;
     for f in &files {
         if cancel.load(Ordering::SeqCst) {
             report.cancelled = true;
             break;
         }
+        if disconnects >= MAX_CONSECUTIVE_DISCONNECTS {
+            // The phone is gone: do not call adb thousands more times. Every file not
+            // attempted is reported as failed (nothing of it was copied).
+            report.connection_lost = true;
+            report.results.push((
+                f.item_id,
+                FileOutcome::Failed {
+                    reason: CONNECTION_LOST.to_string(),
+                },
+            ));
+            progress.done += 1;
+            progress.bytes_done += f.size;
+            continue;
+        }
         let outcome = match dev.stat_hash(&f.remote_path).await {
             Err(e) => FileOutcome::Failed {
                 reason: device_reason(&e),
             },
-            Ok(info) => {
-                progress.bytes_total += info.size;
-                let outcome = match export_one(dev, f, &info, export_dir).await {
-                    Err(reason) => FileOutcome::Failed { reason },
-                    Ok(done) => match append_manifest(&mut manifest, f, &done, &info) {
-                        Ok(()) => FileOutcome::Verified {
-                            remote_path: f.remote_path.clone(),
-                            rel_target: done.rel_target,
-                            sha256: done.sha256,
-                            size: info.size,
-                        },
-                        Err(e) => FileOutcome::Failed {
-                            reason: format!("Manifest konnte nicht geschrieben werden: {e}"),
-                        },
+            Ok(info) => match export_one(dev, f, &info, export_dir).await {
+                Err(reason) => FileOutcome::Failed { reason },
+                Ok(done) => match append_manifest(&mut manifest, f, &done, &info) {
+                    Ok(()) => FileOutcome::Verified {
+                        remote_path: f.remote_path.clone(),
+                        rel_target: done.rel_target,
+                        sha256: done.sha256,
+                        size: info.size,
                     },
-                };
-                progress.bytes_done += info.size;
-                outcome
-            }
+                    Err(e) => FileOutcome::Failed {
+                        reason: format!("Manifest konnte nicht geschrieben werden: {e}"),
+                    },
+                },
+            },
         };
+        match &outcome {
+            FileOutcome::Failed { reason } if reason == CONNECTION_LOST => disconnects += 1,
+            _ => disconnects = 0,
+        }
         report.results.push((f.item_id, outcome));
         progress.done += 1;
+        progress.bytes_done += f.size;
         progress.current = f.remote_path.clone();
+        on_progress(progress.clone());
+    }
+    if report.connection_lost {
         on_progress(progress.clone());
     }
 
@@ -387,6 +472,7 @@ mod tests {
             item_id: id,
             remote_path: remote.to_string(),
             rel_target: PathBuf::from(rel),
+            size: 10_000,
         }
     }
 
@@ -498,6 +584,11 @@ mod tests {
         assert_eq!(progress.len(), 4);
         assert_eq!(progress[0].done, 0);
         assert_eq!(progress[0].total, 3);
+        // Total known up front, constant during the run; done grows per file.
+        assert!(progress.iter().all(|p| p.bytes_total == 30_000));
+        let done: Vec<u64> = progress.iter().map(|p| p.bytes_done).collect();
+        assert_eq!(done, vec![0, 10_000, 20_000, 30_000]);
+        assert!(!r.connection_lost);
         let last = progress.last().unwrap();
         assert_eq!(last.done, 3);
         assert_eq!(last.bytes_done, 30_000);
@@ -723,6 +814,135 @@ mod tests {
         assert!(mtime_matches(&p, MTIME - 2).unwrap());
         assert!(!mtime_matches(&p, MTIME + 3).unwrap());
         assert!(!mtime_matches(&p, MTIME - 1000).unwrap());
+    }
+
+    #[tokio::test]
+    async fn stops_after_five_consecutive_disconnects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let d = FakeDevice::new();
+        let mut plans = Vec::new();
+        for i in 1..=8u64 {
+            let remote = format!("DCIM/Camera/IMG_{i}.jpg");
+            // Files 6..=8 do not exist on the fake: if adb were still asked, their reason
+            // would be "Kopieren fehlgeschlagen: no such file" instead of CONNECTION_LOST.
+            if i <= 5 {
+                d.add(media(i, &remote), bytes(i as u8), MTIME);
+                d.fail_pull(&remote);
+            }
+            plans.push(planned(i, &remote, &format!("2026/2026-11-29/IMG_{i}.jpg")));
+        }
+        let mut progress = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let r = run_export(&d, plans, &dir, &cancel, |p| progress.push(p)).await;
+        assert!(r.connection_lost);
+        assert!(!r.cancelled);
+        assert_eq!(r.results.len(), 8);
+        for (_, o) in &r.results {
+            assert_eq!(
+                o,
+                &FileOutcome::Failed {
+                    reason: CONNECTION_LOST.into()
+                }
+            );
+        }
+        let last = progress.last().unwrap();
+        assert_eq!(last.done, 8);
+        assert_eq!(last.bytes_done, last.bytes_total);
+        assert!(r.manifest_finalized);
+        assert!(partials(&dir).is_empty());
+    }
+
+    #[tokio::test]
+    async fn success_resets_disconnect_counter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let d = FakeDevice::new();
+        let mut plans = Vec::new();
+        for i in 1..=9u64 {
+            let remote = format!("DCIM/Camera/IMG_{i}.jpg");
+            d.add(media(i, &remote), bytes(i as u8), MTIME);
+            if i != 5 {
+                d.fail_pull(&remote);
+            }
+            plans.push(planned(i, &remote, &format!("2026/2026-11-29/IMG_{i}.jpg")));
+        }
+        let r = run(&d, plans, &dir).await;
+        assert!(!r.connection_lost);
+        assert!(matches!(r.results[4].1, FileOutcome::Verified { .. }));
+        assert_eq!(r.results.len(), 9);
+    }
+
+    #[tokio::test]
+    async fn read_back_mismatch_removes_file_and_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = setup();
+        // Corrupt item 2's final file between the rename and the read-back.
+        hooks::AFTER_RENAME.with(|h| {
+            *h.borrow_mut() = Some(Box::new(|p: &Path| {
+                if p.ends_with("IMG_2.jpg") {
+                    let mut b = std::fs::read(p).unwrap();
+                    b[0] ^= 0xFF;
+                    std::fs::write(p, b).unwrap();
+                }
+            }))
+        });
+        let r = run(&d, plans, &dir).await;
+        hooks::AFTER_RENAME.with(|h| *h.borrow_mut() = None);
+        assert!(matches!(r.results[0].1, FileOutcome::Verified { .. }));
+        assert_eq!(
+            r.results[1].1,
+            FileOutcome::Failed {
+                reason: "Prüfsumme nach dem Kopieren stimmt nicht überein".into()
+            }
+        );
+        assert!(matches!(r.results[2].1, FileOutcome::Verified { .. }));
+        assert!(!dir.join("2026/2026-11-29/IMG_2.jpg").exists());
+        let lines = manifest_lines(&dir);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l["itemId"] != 2));
+    }
+
+    #[test]
+    fn sync_fallback_decisions() {
+        use std::io::Error;
+        let os = Error::from_raw_os_error;
+        let called = std::cell::Cell::new(false);
+        // Full sync works: fsync is not called.
+        assert!(
+            sync_with_fallback(Ok(()), || {
+                called.set(true);
+                Ok(())
+            })
+            .is_ok()
+        );
+        assert!(!called.get());
+        // Real I/O error from full sync: returned, no fallback.
+        let e = sync_with_fallback(Err(os(libc::EIO)), || {
+            called.set(true);
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EIO));
+        assert!(!called.get());
+        for unsupported in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL] {
+            // Unsupported → fsync is tried; its success counts.
+            called.set(false);
+            assert!(
+                sync_with_fallback(Err(os(unsupported)), || {
+                    called.set(true);
+                    Ok(())
+                })
+                .is_ok()
+            );
+            assert!(called.get());
+            // fsync unsupported too → accepted (read-back hash still verifies content).
+            assert!(sync_with_fallback(Err(os(unsupported)), || Err(os(unsupported))).is_ok());
+            // fsync fails for real → error.
+            let e = sync_with_fallback(Err(os(unsupported)), || Err(os(libc::EIO))).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(libc::EIO));
+        }
     }
 
     #[test]

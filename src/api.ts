@@ -1,7 +1,7 @@
 // Typed wrappers around the Tauri commands, events and custom protocols.
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { DeviceInfo, ExportSummary, Library, Progress, TrashReport } from "./types";
+import type { DeviceInfo, ExportSummary, Library, Progress, TrashProgress, TrashReport } from "./types";
 
 // All command errors are German strings (rejected promise value).
 
@@ -21,6 +21,22 @@ export const trashExport = (exportId: string) => invoke<TrashReport>("trash_expo
 /** Moves entries to the Android trash WITHOUT export verification (UI must warn first). */
 export const trashEntries = (serial: string, entryIds: number[]) =>
   invoke<TrashReport>("trash_entries", { serial, entryIds });
+
+/** Stops a running trash before its next item (no-op when none runs). */
+export const cancelTrash = () => invoke<void>("cancel_trash");
+
+export const onTrashProgress = (cb: (p: TrashProgress) => void): Promise<UnlistenFn> =>
+  listen<TrashProgress>("trash-progress", (e) => cb(e.payload));
+
+/** Runs `run` while forwarding `trash-progress` events to `cb` (listening starts first). */
+export async function withTrashProgress<T>(cb: (p: TrashProgress) => void, run: () => Promise<T>): Promise<T> {
+  const unlisten = await onTrashProgress(cb);
+  try {
+    return await run();
+  } finally {
+    unlisten();
+  }
+}
 
 export const setAdbPath = (path: string | null) => invoke<void>("set_adb_path", { path });
 

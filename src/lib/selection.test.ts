@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { applyClick, toggleDay } from "./selection";
+import { applyClick, deviceChanged, toggleDay } from "./selection";
+
+describe("deviceChanged", () => {
+  it("drops the selection when the phone changes, is unplugged or first loads", () => {
+    expect(deviceChanged("A", "B")).toBe(true);
+    expect(deviceChanged("A", null)).toBe(true);
+    expect(deviceChanged(null, "B")).toBe(true);
+    expect(deviceChanged(undefined, "A")).toBe(true);
+  });
+  it("keeps the selection on a reload of the same phone", () => {
+    expect(deviceChanged("A", "A")).toBe(false);
+    expect(deviceChanged(null, null)).toBe(false);
+  });
+});
 
 const order = [1, 2, 3, 4, 5, 6];
 const none = { shift: false, meta: false };

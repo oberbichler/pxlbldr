@@ -32,3 +32,11 @@ export function toggleDay(sel: Set<number>, dayIds: number[]): Set<number> {
   }
   return next;
 }
+
+/** True when the library is (re)loaded for a different phone (or none) than before. MediaStore
+ * ids are only unique per phone, so then selection, anchor and the old library must be dropped
+ * before anything else happens — a stale selection could otherwise hit unpicked photos on the
+ * new phone. A reload of the same phone keeps the selection. */
+export function deviceChanged(prevSerial: string | null | undefined, nextSerial: string | null): boolean {
+  return prevSerial !== nextSerial;
+}

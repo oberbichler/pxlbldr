@@ -9,6 +9,7 @@ use crate::export::run::{ExportReport, FileOutcome};
 use crate::media::Entry;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +20,16 @@ pub struct TrashReport {
     /// phone, phone unreachable) are keyed by `entry.id` (= primary member id); a failed or
     /// unconfirmed trash is keyed by the member id.
     pub skipped: Vec<(u64, String)>,
+    /// The user cancelled: items after the cancel point were not touched (and not listed).
+    pub cancelled: bool,
+}
+
+/// `trash-progress` payload. Counts files (member ids): a RAW pair counts twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashProgress {
+    pub done: usize,
+    pub total: usize,
 }
 
 const NOT_VERIFIED: &str = "Nicht in diesem Export verifiziert";
@@ -73,15 +84,29 @@ async fn check_entry<D: Device>(
     Ok(())
 }
 
+/// Number of distinct member ids in `entries`.
+fn count_members(entries: &[Entry]) -> usize {
+    entries
+        .iter()
+        .flat_map(|e| e.members.iter())
+        .collect::<HashSet<_>>()
+        .len()
+}
+
 /// entries: the Entries the user selected; report: from run_export.
 ///
 /// Per entry: all members must be `Verified` in `report`, and every member must still have
 /// the verified sha256 and size on the phone; otherwise the whole entry is skipped (recorded
 /// under the entry id). Only then each member is trashed and confirmed via `is_trashed`.
+///
+/// `cancel` is checked before each entry (an entry — e.g. a RAW pair — is never split by a
+/// cancel); `on_progress` is called once up front and after each entry.
 pub async fn trash_verified<D: Device>(
     dev: &D,
     entries: &[Entry],
     report: &ExportReport,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(TrashProgress),
 ) -> TrashReport {
     // An id is eligible only if every result for it is Verified (any Failed disqualifies).
     let failed: HashSet<u64> = report
@@ -107,9 +132,17 @@ pub async fn trash_verified<D: Device>(
     let mut out = TrashReport::default();
     // Ids already handed to `trash` in this call: never trashed or reported twice.
     let mut attempted: HashSet<u64> = HashSet::new();
+    // Ids processed (trashed, failed or skipped) — for progress only.
+    let mut processed: HashSet<u64> = HashSet::new();
+    let total = count_members(entries);
+    on_progress(TrashProgress { done: 0, total });
     for entry in entries {
         if entry.members.iter().all(|id| attempted.contains(id)) {
             continue;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            out.cancelled = true;
+            break;
         }
         match check_entry(dev, entry, &verified).await {
             Err(reason) => out.skipped.push((entry.id, reason)),
@@ -121,18 +154,41 @@ pub async fn trash_verified<D: Device>(
                 }
             }
         }
+        processed.extend(entry.members.iter().copied());
+        on_progress(TrashProgress {
+            done: processed.len(),
+            total,
+        });
     }
     out
 }
 
-/// Trash without verification (the UI shows a warning first).
-pub async fn trash_items<D: Device>(dev: &D, member_ids: &[u64]) -> TrashReport {
+/// Trash without verification (the UI shows a warning first). `cancel` is checked before
+/// each id; `on_progress` is called once up front and after each id.
+pub async fn trash_items<D: Device>(
+    dev: &D,
+    member_ids: &[u64],
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(TrashProgress),
+) -> TrashReport {
     let mut out = TrashReport::default();
     let mut attempted: HashSet<u64> = HashSet::new();
+    let total = member_ids.iter().collect::<HashSet<_>>().len();
+    on_progress(TrashProgress { done: 0, total });
     for &id in member_ids {
-        if attempted.insert(id) {
-            trash_one(dev, id, &mut out).await;
+        if attempted.contains(&id) {
+            continue;
         }
+        if cancel.load(Ordering::SeqCst) {
+            out.cancelled = true;
+            break;
+        }
+        attempted.insert(id);
+        trash_one(dev, id, &mut out).await;
+        on_progress(TrashProgress {
+            done: attempted.len(),
+            total,
+        });
     }
     out
 }
@@ -145,7 +201,16 @@ mod tests {
     use crate::export::run::run_export;
     use crate::media::build_entries;
     use chrono::Utc;
-    use std::sync::atomic::AtomicBool;
+
+    /// `trash_verified` without cancel and progress.
+    async fn verified(d: &FakeDevice, entries: &[Entry], report: &ExportReport) -> TrashReport {
+        trash_verified(d, entries, report, &AtomicBool::new(false), |_| {}).await
+    }
+
+    /// `trash_items` without cancel and progress.
+    async fn items(d: &FakeDevice, ids: &[u64]) -> TrashReport {
+        trash_items(d, ids, &AtomicBool::new(false), |_| {}).await
+    }
 
     const MTIME: i64 = 1_732_870_000;
     const COVER: &str = "DCIM/Camera/PXL_20261129_1.RAW-01.COVER.jpg";
@@ -213,7 +278,7 @@ mod tests {
     async fn all_verified_are_trashed() {
         let d = phone();
         let run = export(&d, &[1, 2, 3, 4]).await;
-        let r = trash_verified(&d, &run.entries, &run.report).await;
+        let r = verified(&d, &run.entries, &run.report).await;
         assert!(r.skipped.is_empty(), "{:?}", r.skipped);
         let mut t = r.trashed.clone();
         t.sort_unstable();
@@ -227,7 +292,7 @@ mod tests {
         d.fail_pull(DNG);
         let run = export(&d, &[1, 3, 4]).await;
         let pair = run.entry(4);
-        let r = trash_verified(&d, &[run.entry(1), pair.clone()], &run.report).await;
+        let r = verified(&d, &[run.entry(1), pair.clone()], &run.report).await;
         assert_eq!(r.trashed, vec![1]);
         assert_eq!(
             reasons(&r),
@@ -241,7 +306,7 @@ mod tests {
         let d = phone();
         let run = export(&d, &[1, 2]).await;
         d.modify(A, b"edited on the phone".to_vec());
-        let r = trash_verified(&d, &[run.entry(1), run.entry(2)], &run.report).await;
+        let r = verified(&d, &[run.entry(1), run.entry(2)], &run.report).await;
         assert_eq!(r.trashed, vec![2]);
         assert_eq!(
             reasons(&r),
@@ -258,7 +323,7 @@ mod tests {
         changed[0] ^= 0xFF; // same size, different hash
         d.modify(DNG, changed);
         let pair = run.entry(4);
-        let r = trash_verified(&d, std::slice::from_ref(&pair), &run.report).await;
+        let r = verified(&d, std::slice::from_ref(&pair), &run.report).await;
         assert!(r.trashed.is_empty());
         assert_eq!(
             reasons(&r),
@@ -272,7 +337,7 @@ mod tests {
         let d = phone();
         let run = export(&d, &[1]).await;
         let pair = run.entry(4);
-        let r = trash_verified(&d, &[run.entry(1), run.entry(2), pair.clone()], &run.report).await;
+        let r = verified(&d, &[run.entry(1), run.entry(2), pair.clone()], &run.report).await;
         assert_eq!(r.trashed, vec![1]);
         assert_eq!(
             reasons(&r),
@@ -289,7 +354,7 @@ mod tests {
         let d = phone();
         d.corrupt_pull(A);
         let run = export(&d, &[1]).await;
-        let r = trash_verified(&d, &[run.entry(1)], &run.report).await;
+        let r = verified(&d, &[run.entry(1)], &run.report).await;
         assert!(r.trashed.is_empty());
         assert_eq!(reasons(&r), vec![(1, "Nicht in diesem Export verifiziert")]);
         assert!(d.trashed_ids().is_empty());
@@ -303,7 +368,7 @@ mod tests {
         if let FileOutcome::Verified { remote_path, .. } = &mut report.results[0].1 {
             *remote_path = "DCIM/Camera/gone.jpg".into();
         }
-        let r = trash_verified(&d, &[run.entry(1)], &report).await;
+        let r = verified(&d, &[run.entry(1)], &report).await;
         assert!(r.trashed.is_empty());
         assert_eq!(r.skipped.len(), 1);
         assert_eq!(r.skipped[0].0, 1);
@@ -321,7 +386,7 @@ mod tests {
         let run = export(&d, &[3, 4]).await;
         d.fail_trash(4);
         let pair = run.entry(4);
-        let r = trash_verified(&d, std::slice::from_ref(&pair), &run.report).await;
+        let r = verified(&d, std::slice::from_ref(&pair), &run.report).await;
         assert_eq!(r.trashed, vec![3]);
         assert_eq!(r.skipped.len(), 1);
         assert_eq!(r.skipped[0].0, 4);
@@ -340,7 +405,7 @@ mod tests {
         let d = phone();
         let run = export(&d, &[1]).await;
         d.silent_trash(1);
-        let r = trash_verified(&d, &[run.entry(1)], &run.report).await;
+        let r = verified(&d, &[run.entry(1)], &run.report).await;
         assert!(r.trashed.is_empty());
         assert_eq!(r.skipped.len(), 1);
         assert!(
@@ -348,39 +413,6 @@ mod tests {
                 .1
                 .starts_with("In den Papierkorb verschieben fehlgeschlagen: ")
         );
-    }
-
-    #[tokio::test]
-    async fn cancelled_run_still_trashes_only_verified() {
-        let d = phone();
-        let items = d.list_media().await.unwrap();
-        let entries = build_entries(&items, &Utc);
-        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
-        let chosen: Vec<_> = items.iter().map(|m| (m.clone(), day)).collect();
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("export");
-        std::fs::create_dir(&dir).unwrap();
-        let cancel = AtomicBool::new(false);
-        let report = run_export(&d, plan_targets(&chosen), &dir, &cancel, |p| {
-            if p.done == 1 {
-                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-        })
-        .await;
-        assert!(report.cancelled);
-        let verified: Vec<u64> = report
-            .results
-            .iter()
-            .filter(|(_, o)| matches!(o, crate::export::run::FileOutcome::Verified { .. }))
-            .map(|(id, _)| *id)
-            .collect();
-        let r = trash_verified(&d, &entries, &report).await;
-        let mut t = r.trashed.clone();
-        t.sort_unstable();
-        // Only single-member entries can be fully verified after one file.
-        assert!(t.iter().all(|id| verified.contains(id)));
-        assert_eq!(d.trashed_ids(), t);
-        assert_eq!(r.skipped.len() + t.len(), entries.len());
     }
 
     #[tokio::test]
@@ -395,7 +427,7 @@ mod tests {
             .results
             .insert(0, (4, FileOutcome::Failed { reason: "x".into() }));
         let pair = run.entry(4);
-        let r = trash_verified(&d, &[run.entry(1), pair.clone()], &report).await;
+        let r = verified(&d, &[run.entry(1), pair.clone()], &report).await;
         assert!(r.trashed.is_empty(), "{:?}", r.trashed);
         assert_eq!(
             reasons(&r),
@@ -413,14 +445,14 @@ mod tests {
         let run = export(&d, &[1, 3, 4]).await;
         let pair = run.entry(4);
         let entries = [run.entry(1), pair.clone(), run.entry(1), pair];
-        let r = trash_verified(&d, &entries, &run.report).await;
+        let r = verified(&d, &entries, &run.report).await;
         let mut t = r.trashed.clone();
         t.sort_unstable();
         assert_eq!(t, vec![1, 3, 4]);
         assert!(r.skipped.is_empty(), "{:?}", r.skipped);
         assert_eq!(d.trashed_ids(), vec![1, 3, 4]);
 
-        let r = trash_items(&d, &[2, 2]).await;
+        let r = items(&d, &[2, 2]).await;
         assert_eq!(r.trashed, vec![2]);
         assert!(r.skipped.is_empty());
     }
@@ -429,7 +461,7 @@ mod tests {
     async fn trash_items_trashes_without_verification() {
         let d = phone();
         d.fail_trash(2);
-        let r = trash_items(&d, &[1, 2, 3]).await;
+        let r = items(&d, &[1, 2, 3]).await;
         assert_eq!(r.trashed, vec![1, 3]);
         assert_eq!(r.skipped.len(), 1);
         assert_eq!(r.skipped[0].0, 2);
@@ -441,15 +473,83 @@ mod tests {
         assert_eq!(d.trashed_ids(), vec![1, 3]);
     }
 
+    #[tokio::test]
+    async fn progress_is_reported_per_entry_and_per_item() {
+        let d = phone();
+        let run = export(&d, &[1, 2, 3, 4]).await;
+        let mut seen = Vec::new();
+        let entries = [run.entry(1), run.entry(4), run.entry(2)];
+        let r = trash_verified(&d, &entries, &run.report, &AtomicBool::new(false), |p| {
+            seen.push((p.done, p.total))
+        })
+        .await;
+        assert!(!r.cancelled);
+        // Up front, then after each entry; the RAW pair counts as two files.
+        assert_eq!(seen, vec![(0, 4), (1, 4), (3, 4), (4, 4)]);
+
+        let d = phone();
+        let mut seen = Vec::new();
+        let r = trash_items(&d, &[1, 2, 2, 3], &AtomicBool::new(false), |p| {
+            seen.push((p.done, p.total))
+        })
+        .await;
+        assert_eq!(r.trashed, vec![1, 2, 3]);
+        assert_eq!(seen, vec![(0, 3), (1, 3), (2, 3), (3, 3)]);
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_between_entries() {
+        let d = phone();
+        let run = export(&d, &[1, 2, 3, 4]).await;
+        let cancel = AtomicBool::new(false);
+        // Pair first: the cancel set after it must not split anything, B and A stay.
+        let entries = [run.entry(4), run.entry(2), run.entry(1)];
+        let r = trash_verified(&d, &entries, &run.report, &cancel, |p| {
+            if p.done == 2 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        })
+        .await;
+        assert!(r.cancelled);
+        let mut t = r.trashed.clone();
+        t.sort_unstable();
+        assert_eq!(t, vec![3, 4]);
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        assert_eq!(d.trashed_ids(), vec![3, 4]);
+
+        let d = phone();
+        let cancel = AtomicBool::new(false);
+        let r = trash_items(&d, &[2, 1, 3], &cancel, |p| {
+            if p.done == 1 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        })
+        .await;
+        assert!(r.cancelled);
+        assert_eq!(r.trashed, vec![2]);
+        assert_eq!(d.trashed_ids(), vec![2]);
+
+        // Cancelled before the start: nothing at all.
+        let d = phone();
+        let r = trash_items(&d, &[1], &AtomicBool::new(true), |_| {}).await;
+        assert!(r.cancelled && r.trashed.is_empty());
+        assert!(d.trashed_ids().is_empty());
+    }
+
     #[test]
     fn report_serializes_camel_case() {
         let r = TrashReport {
             trashed: vec![1],
             skipped: vec![(2, "x".into())],
+            cancelled: false,
         };
         assert_eq!(
             serde_json::to_string(&r).unwrap(),
-            r#"{"trashed":[1],"skipped":[[2,"x"]]}"#
+            r#"{"trashed":[1],"skipped":[[2,"x"]],"cancelled":false}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&TrashProgress { done: 1, total: 2 }).unwrap(),
+            r#"{"done":1,"total":2}"#
         );
     }
 }

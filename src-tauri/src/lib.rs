@@ -26,6 +26,7 @@ pub fn run() {
             commands::cancel_export,
             commands::trash_export,
             commands::trash_entries,
+            commands::cancel_trash,
             commands::set_adb_path,
             commands::original_path,
         ])

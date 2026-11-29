@@ -4,7 +4,7 @@ import "./App.css";
 import type { Entry, Library } from "./types";
 import { loadLibrary, setAdbPath } from "./api";
 import { filterEntries, type KindFilter, type SourceFilter } from "./lib/layout";
-import { applyClick, toggleDay } from "./lib/selection";
+import { applyClick, deviceChanged, toggleDay } from "./lib/selection";
 import { pruneSelection } from "./lib/grid";
 import { addExported, exportedFor, type ExportedBySerial } from "./lib/exported";
 import { deviceMessage, errorText, pickSerial } from "./lib/format";
@@ -59,9 +59,17 @@ export default function App() {
 
   // Library load on device change / reload; stale responses are ignored.
   const loadSeq = useRef(0);
+  const loadedSerial = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     const seq = ++loadSeq.current;
     setViewerId(null);
+    if (deviceChanged(loadedSerial.current, readySerial)) {
+      // Ids are per phone: never carry a selection (or the old grid) over to another phone.
+      setSelected(new Set());
+      setAnchor(null);
+      setLibrary(null);
+    }
+    loadedSerial.current = readySerial;
     if (!readySerial) {
       setLibrary(null);
       setLoading(false);

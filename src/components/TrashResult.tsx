@@ -19,6 +19,9 @@ export function TrashResult({ report, entries, retryHint, onClose }: Props) {
       <div className="dialog">
         <h2>Papierkorb</h2>
         <p>{trashResultLine(moved)}</p>
+        {report.cancelled && (
+          <p className="warning">Abgebrochen – die übrigen Elemente bleiben unverändert auf dem Handy.</p>
+        )}
         {partial.length > 0 && (
           <>
             <p className="warning">Teilweise verschoben:</p>

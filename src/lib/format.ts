@@ -1,5 +1,5 @@
 // Pure German text/number helpers for the UI.
-import type { DeviceInfo, Entry, ExportSummary, TrashReport } from "../types";
+import type { DeviceInfo, Entry, ExportSummary, FailedItem, TrashReport } from "../types";
 
 const intFmt = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
 const oneDecFmt = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -69,11 +69,36 @@ export function trashEntriesQuestion(n: number, size: number): string {
   return `${head} Ein Google-Fotos-Backup ist davon nicht betroffen.`;
 }
 
+/** Shown in both trash confirm dialogs. */
+export const STORAGE_HINT =
+  "Der Speicher auf dem Handy wird erst nach 30 Tagen frei – oder sobald der Papierkorb in Google Fotos geleert wird.";
+
 /** Red warning for a plain trash of entries not exported in this session. */
 export function notExportedWarning(n: number): string {
   return n === 1
-    ? "1 Element wurde nicht auf den Rechner kopiert."
-    : `${formatCount(n)} Elemente wurden nicht auf den Rechner kopiert.`;
+    ? "1 Element wurde in dieser Sitzung nicht kopiert und geprüft."
+    : `${formatCount(n)} Elemente wurden in dieser Sitzung nicht kopiert und geprüft.`;
+}
+
+/** Failures grouped by identical reason (first-seen order), so thousands of identical
+ * failures show as one line `N× reason`. */
+export function groupFailures(failed: FailedItem[]): { reason: string; count: number; names: string[] }[] {
+  const groups = new Map<string, { reason: string; count: number; names: string[] }>();
+  for (const f of failed) {
+    let g = groups.get(f.reason);
+    if (!g) {
+      g = { reason: f.reason, count: 0, names: [] };
+      groups.set(f.reason, g);
+    }
+    g.count++;
+    if (g.names.length < 3) g.names.push(f.name);
+  }
+  return [...groups.values()];
+}
+
+/** `12 / 400` */
+export function progressLine(done: number, total: number): string {
+  return `${formatCount(done)} / ${formatCount(total)}`;
 }
 
 export function trashResultLine(n: number): string {

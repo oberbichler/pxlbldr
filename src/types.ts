@@ -59,6 +59,8 @@ export interface ExportSummary {
   verifiedEntryIds: number[];
   failed: FailedItem[];
   cancelled: boolean;
+  /** The run stopped early because the phone was no longer reachable. */
+  connectionLost: boolean;
   manifestFinalized: boolean;
 }
 
@@ -67,4 +69,12 @@ export interface TrashReport {
   trashed: number[];
   /** `[id, reason]`: entry-level skips keyed by entry id, trash failures by member id. */
   skipped: [number, string][];
+  /** Stopped by the user; untouched items are not listed. */
+  cancelled: boolean;
+}
+
+/** `trash-progress` payload; counts files (a RAW pair counts twice). */
+export interface TrashProgress {
+  done: number;
+  total: number;
 }
