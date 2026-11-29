@@ -1,0 +1,150 @@
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import type { Entry } from "../types";
+import { buildRows } from "../lib/layout";
+import { gridMetrics } from "../lib/grid";
+import { thumbUrl } from "../api";
+
+const GAP = 4;
+const PAD = 12;
+const MONTH_H = 44;
+const DAY_H = 32;
+
+export interface ClickMods {
+  shift: boolean;
+  meta: boolean;
+}
+
+interface Props {
+  serial: string;
+  /** Filtered entries, newest first. */
+  entries: Entry[];
+  byId: Map<number, Entry>;
+  zoom: number;
+  selected: Set<number>;
+  exported: Set<number>;
+  onTileClick: (id: number, mods: ClickMods) => void;
+  onOpen: (id: number) => void;
+  onToggleDay: (ids: number[]) => void;
+}
+
+export function Grid({ serial, entries, byId, zoom, selected, exported, onTileClick, onOpen, onToggleDay }: Props) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () => setWidth(el.clientWidth - 2 * PAD);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const { perRow, tile } = gridMetrics(width, zoom, GAP);
+  const rows = useMemo(() => buildRows(entries, perRow), [entries, perRow]);
+
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (i) => {
+      const r = rows[i];
+      return r.kind === "month" ? MONTH_H : r.kind === "day" ? DAY_H : tile + GAP;
+    },
+    overscan: 6,
+    paddingStart: PAD,
+    paddingEnd: PAD,
+  });
+
+  // Row sizes are fixed per layout; re-measure when the layout changes.
+  useEffect(() => virtualizer.measure(), [virtualizer, rows, tile]);
+
+  return (
+    <div className="grid-scroll" ref={scrollRef}>
+      {entries.length === 0 && <p className="empty">Keine Elemente für diesen Filter.</p>}
+      <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+        {virtualizer.getVirtualItems().map((v) => {
+          const row = rows[v.index];
+          const style = {
+            position: "absolute" as const, top: 0, left: PAD, right: PAD,
+            height: v.size, transform: `translateY(${v.start}px)`,
+          };
+          if (row.kind === "month") {
+            return <h2 key={v.key} className="month" style={style}>{row.label}</h2>;
+          }
+          if (row.kind === "day") {
+            const n = row.entryIds.filter((id) => selected.has(id)).length;
+            return (
+              <div key={v.key} className="day" style={style}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={n > 0 && n === row.entryIds.length}
+                    ref={(el) => { if (el) el.indeterminate = n > 0 && n < row.entryIds.length; }}
+                    onChange={() => onToggleDay(row.entryIds)}
+                  />
+                  {row.label}
+                </label>
+              </div>
+            );
+          }
+          return (
+            <div key={v.key} className="tiles" style={{ ...style, gap: GAP }}>
+              {row.entryIds.map((id) => {
+                const e = byId.get(id);
+                return e ? (
+                  <Tile
+                    key={id} serial={serial} entry={e} size={tile}
+                    selected={selected.has(id)} exported={exported.has(id)}
+                    onClick={onTileClick} onOpen={onOpen}
+                  />
+                ) : null;
+              })}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+interface TileProps {
+  serial: string;
+  entry: Entry;
+  size: number;
+  selected: boolean;
+  exported: boolean;
+  onClick: (id: number, mods: ClickMods) => void;
+  onOpen: (id: number) => void;
+}
+
+const Tile = memo(function Tile({ serial, entry, size, selected, exported, onClick, onOpen }: TileProps) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <div
+      className={selected ? "tile selected" : "tile"}
+      style={{ width: size, height: size }}
+      title={entry.name}
+      onClick={(ev) => onClick(entry.id, { shift: ev.shiftKey, meta: ev.metaKey || ev.ctrlKey })}
+      onDoubleClick={() => onOpen(entry.id)}
+    >
+      {failed ? (
+        <div className="thumb-missing" aria-label="Kein Vorschaubild">{entry.kind === "video" ? "🎞" : "🖼"}</div>
+      ) : (
+        <img
+          loading="lazy" draggable={false} alt=""
+          src={thumbUrl(serial, entry.id, entry.sortMs)}
+          onError={() => setFailed(true)}
+        />
+      )}
+      {selected && <span className="check" aria-label="ausgewählt">✓</span>}
+      <span className="badges">
+        {entry.kind === "video" && <span className="badge">Video</span>}
+        {entry.motion && <span className="badge">MP</span>}
+        {entry.raw && <span className="badge">RAW</span>}
+        {exported && <span className="badge ok">✓ exportiert</span>}
+      </span>
+    </div>
+  );
+});

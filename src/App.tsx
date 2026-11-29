@@ -1,11 +1,245 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
+import type { Entry, Library } from "./types";
+import { loadLibrary, setAdbPath } from "./api";
+import { filterEntries, type KindFilter, type SourceFilter } from "./lib/layout";
+import { applyClick, toggleDay } from "./lib/selection";
+import { pruneSelection } from "./lib/grid";
+import { deviceMessage, errorText, pickSerial } from "./lib/format";
+import { DeviceBar, useDevices } from "./components/DeviceBar";
+import { Grid, type ClickMods } from "./components/Grid";
+import { Viewer } from "./components/Viewer";
+import { ExportFlow, type ExportMode } from "./components/ExportFlow";
+import { TrashFlow } from "./components/TrashFlow";
 
-function App() {
-  return (
-    <main className="container">
-      <h1>pxlbldr</h1>
-    </main>
-  );
+type Flow =
+  | { kind: "export"; mode: ExportMode; serial: string; entries: Entry[] }
+  | { kind: "trash"; serial: string; entries: Entry[] };
+
+const EMPTY: Entry[] = [];
+
+const NON_TEXT_INPUTS = ["checkbox", "radio", "range", "button", "submit"];
+
+/** Text entry fields keep Cmd+A / Esc for themselves. */
+function isTextEntry(t: EventTarget | null): boolean {
+  if (!(t instanceof HTMLElement)) return false;
+  if (t instanceof HTMLInputElement) return !NON_TEXT_INPUTS.includes(t.type);
+  return t.isContentEditable || t.tagName === "TEXTAREA";
 }
 
-export default App;
+/** Controls that react to Space themselves. */
+function isControl(t: EventTarget | null): boolean {
+  return t instanceof HTMLElement && ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(t.tagName);
+}
+
+export default function App() {
+  const { devices, error: deviceError } = useDevices();
+  const [chosenSerial, setChosenSerial] = useState<string | null>(null);
+  const serial = pickSerial(devices, chosenSerial);
+  const device = devices.find((d) => d.serial === serial);
+  const readySerial = device?.state === "device" ? device.serial : null;
+
+  const [library, setLibrary] = useState<Library | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  const [kind, setKind] = useState<KindFilter>("all");
+  const [source, setSource] = useState<SourceFilter>("all");
+  const [zoom, setZoom] = useState(160);
+
+  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [anchor, setAnchor] = useState<number | null>(null);
+  const [exported, setExported] = useState<Set<number>>(() => new Set());
+  const [viewerId, setViewerId] = useState<number | null>(null);
+  const [flow, setFlow] = useState<Flow | null>(null);
+
+  // Library load on device change / reload; stale responses are ignored.
+  const loadSeq = useRef(0);
+  useEffect(() => {
+    const seq = ++loadSeq.current;
+    setViewerId(null);
+    if (!readySerial) {
+      setLibrary(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    loadLibrary(readySerial).then(
+      (lib) => {
+        if (seq !== loadSeq.current) return;
+        setLibrary(lib);
+        setLoading(false);
+      },
+      (e) => {
+        if (seq !== loadSeq.current) return;
+        setLoading(false);
+        setError(errorText(e));
+      },
+    );
+  }, [readySerial, reloadKey]);
+
+  const entries = library?.entries ?? EMPTY;
+  const byId = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries]);
+  const visible = useMemo(() => filterEntries(entries, kind, source), [entries, kind, source]);
+  const order = useMemo(() => visible.map((e) => e.id), [visible]);
+
+  // Selection only ever covers visible entries (actions must not hit hidden items).
+  useEffect(() => {
+    const ids = new Set(order);
+    setSelected((s) => pruneSelection(s, ids));
+  }, [order]);
+
+  const selectedEntries = useMemo(() => visible.filter((e) => selected.has(e.id)), [visible, selected]);
+  const selectedSize = useMemo(() => selectedEntries.reduce((n, e) => n + e.totalSize, 0), [selectedEntries]);
+
+  // Stable callbacks for memoized tiles; read current state through a ref.
+  const live = useRef({ selected, anchor, order, viewerId, flow, selectedEntries });
+  live.current = { selected, anchor, order, viewerId, flow, selectedEntries };
+
+  const onTileClick = useCallback((id: number, mods: ClickMods) => {
+    const { selected, order, anchor } = live.current;
+    const r = applyClick(selected, order, anchor, id, mods);
+    setSelected(r.sel);
+    setAnchor(r.anchor);
+  }, []);
+  const onOpen = useCallback((id: number) => {
+    setAnchor(id);
+    setViewerId(id);
+  }, []);
+  const onToggleDay = useCallback((ids: number[]) => {
+    setSelected((s) => toggleDay(s, ids));
+  }, []);
+
+  const step = useCallback((delta: number) => {
+    const { order, viewerId } = live.current;
+    if (viewerId === null || order.length === 0) return;
+    const i = order.indexOf(viewerId);
+    const next = order[Math.min(order.length - 1, Math.max(0, (i === -1 ? 0 : i) + delta))];
+    setViewerId(next);
+    setAnchor(next);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const { flow, viewerId, selected, anchor, order } = live.current;
+      if (flow) return; // dialogs handle their own keys
+      if (viewerId !== null) {
+        if (ev.key === "Escape" || ev.key === " ") setViewerId(null);
+        else if (ev.key === "ArrowLeft") step(-1);
+        else if (ev.key === "ArrowRight") step(1);
+        else return;
+        ev.preventDefault();
+        return;
+      }
+      if (isTextEntry(ev.target)) return;
+      if (ev.key === "a" && (ev.metaKey || ev.ctrlKey)) {
+        ev.preventDefault();
+        setSelected(new Set(order));
+      } else if (ev.key === "Escape") {
+        setSelected(new Set());
+        setAnchor(null);
+      } else if (ev.key === " " && !isControl(ev.target)) {
+        ev.preventDefault();
+        const target = anchor !== null && selected.has(anchor) ? anchor : order.find((id) => selected.has(id));
+        if (target !== undefined) setViewerId(target);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [step]);
+
+  const startFlow = (kind: "copy" | "take" | "trash") => {
+    const { selectedEntries } = live.current;
+    if (!readySerial || selectedEntries.length === 0 || flow) return;
+    setViewerId(null);
+    setFlow(kind === "trash"
+      ? { kind: "trash", serial: readySerial, entries: selectedEntries }
+      : { kind: "export", mode: kind, serial: readySerial, entries: selectedEntries });
+  };
+
+  const closeFlow = useCallback((trashed: boolean) => {
+    setFlow(null);
+    if (trashed) {
+      setSelected(new Set());
+      setReloadKey((k) => k + 1);
+    }
+  }, []);
+
+  const onExported = useCallback((ids: number[]) => {
+    if (ids.length === 0) return;
+    setExported((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => next.add(id));
+      return next;
+    });
+  }, []);
+
+  const pickAdb = async () => {
+    try {
+      const path = await open({ directory: false, multiple: false, title: "adb-Programm auswählen" });
+      if (typeof path === "string") await setAdbPath(path);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const viewerEntry = viewerId !== null ? byId.get(viewerId) : undefined;
+  const status = deviceError ?? deviceMessage(device);
+
+  return (
+    <div className="app">
+      <DeviceBar
+        devices={devices} serial={serial} onSerial={setChosenSerial}
+        library={library} loading={loading}
+        kind={kind} onKind={setKind} source={source} onSource={setSource}
+        zoom={zoom} onZoom={setZoom}
+        selectedCount={selectedEntries.length} selectedSize={selectedSize}
+        busy={flow !== null || !readySerial}
+        onCopy={() => startFlow("copy")} onTake={() => startFlow("take")} onTrash={() => startFlow("trash")}
+        onReload={() => setReloadKey((k) => k + 1)}
+      />
+      {error && (
+        <div className="banner" role="alert">
+          <span>{error}</span>
+          <button onClick={() => setError(null)} aria-label="Meldung schließen">×</button>
+        </div>
+      )}
+      {status ? (
+        <div className="status">
+          <p>{status}</p>
+          {deviceError && <button onClick={pickAdb}>adb auswählen …</button>}
+        </div>
+      ) : !library ? (
+        <div className="status"><p className="muted">{loading ? "Lade Mediathek …" : ""}</p></div>
+      ) : (
+        <Grid
+          serial={readySerial ?? ""}
+          entries={visible} byId={byId} zoom={zoom}
+          selected={selected} exported={exported}
+          onTileClick={onTileClick} onOpen={onOpen} onToggleDay={onToggleDay}
+        />
+      )}
+      {viewerEntry && readySerial && (
+        <Viewer
+          serial={readySerial} entry={viewerEntry}
+          position={`${order.indexOf(viewerEntry.id) + 1} / ${order.length}`}
+          onPrev={() => step(-1)} onNext={() => step(1)} onClose={() => setViewerId(null)}
+        />
+      )}
+      {flow?.kind === "export" && (
+        <ExportFlow
+          mode={flow.mode} serial={flow.serial} entries={flow.entries}
+          onExported={onExported} onError={setError} onClose={closeFlow}
+        />
+      )}
+      {flow?.kind === "trash" && (
+        <TrashFlow
+          serial={flow.serial} entries={flow.entries} exported={exported}
+          onError={setError} onClose={closeFlow}
+        />
+      )}
+    </div>
+  );
+}
