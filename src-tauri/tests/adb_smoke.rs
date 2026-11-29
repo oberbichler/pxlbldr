@@ -3,7 +3,7 @@
 use pxlbldr_lib::device::{AdbDevice, Device, RawMedia, list_devices, locate_adb};
 use sha2::{Digest, Sha256};
 
-async fn check_pull(dev: &AdbDevice, m: &RawMedia, dir: &std::path::Path) {
+async fn check_pull(dev: &AdbDevice, m: &RawMedia, dir: &std::path::Path) -> Vec<u8> {
     let info = dev.stat_hash(&m.path).await.expect("stat_hash");
     assert_eq!(info.size, m.size, "size vs MediaStore for {}", m.path);
     let local = dir.join(format!("{}-{}", m.id, m.name));
@@ -27,6 +27,7 @@ async fn check_pull(dev: &AdbDevice, m: &RawMedia, dir: &std::path::Path) {
         "ok {} size={} mtime={} sha256={}",
         m.path, info.size, info.mtime_s, info.sha256
     );
+    bytes
 }
 
 #[tokio::test]
@@ -45,7 +46,7 @@ async fn adb_smoke() {
 
     let dir = tempfile::tempdir().unwrap();
     let first = &media[0];
-    check_pull(&dev, first, dir.path()).await;
+    let first_bytes = check_pull(&dev, first, dir.path()).await;
     let spaced = media
         .iter()
         .find(|m| m.path.contains(' ') && m.mime == "image/jpeg")
@@ -61,6 +62,31 @@ async fn adb_smoke() {
         jpeg.path,
         head.len()
     );
+
+    // Binary safety: read_head bytes equal the prefix of the pulled file.
+    let head = dev
+        .read_head(&first.path, 131072)
+        .await
+        .expect("read_head first");
+    let n = first_bytes.len().min(131072);
+    assert_eq!(
+        head,
+        first_bytes[..n],
+        "read_head is byte-identical to pull"
+    );
+    println!(
+        "read_head {}: {} bytes identical to pulled prefix",
+        first.path, n
+    );
+
+    // read_head on a missing file must be an error, not data.
+    let missing = "/storage/emulated/0/DCIM/does not exist/nope.jpg";
+    let r = dev.read_head(missing, 64).await;
+    println!("read_head missing: {r:?}");
+    assert!(matches!(
+        r,
+        Err(pxlbldr_lib::device::DeviceError::Command(_))
+    ));
 
     // is_trashed is a read-only query: an existing row is not trashed.
     assert!(!dev.is_trashed(first.id).await.expect("is_trashed"));

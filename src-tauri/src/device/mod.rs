@@ -73,6 +73,10 @@ pub trait Device: Send + Sync {
         max: usize,
     ) -> impl Future<Output = Result<Vec<u8>, DeviceError>> + Send;
     /// Equivalent of `adb pull -a` (preserves mtime).
+    ///
+    /// `local` must be the full path of a regular file the caller has reserved (not a
+    /// directory: adb would place the file inside it under the remote name). An existing
+    /// file at `local` is overwritten.
     fn pull(
         &self,
         path: &str,
