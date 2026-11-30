@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Speicheranzeige** in der Seitenleiste: freier und gesamter Speicher des Handys, als Balken
+  aufgeteilt in Fotos, Videos und Sonstiges.
+
 ## 0.5.0
 
 - **Jahresfilter** in der Seitenleiste: jedes Jahr einzeln ein-/ausblendbar, mit Anzahl; die Zähler

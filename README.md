@@ -100,6 +100,8 @@ PXLBLDR_SERIAL=<seriennummer> cargo test --test adb_smoke usb_smoke_then_server_
    Screenshots, Downloads, Bearbeitet …); jede Quelle ist einzeln an/aus, **Alle** / **Keine** schalten alle um.
    Unten steht, wie viele Elemente sichtbar sind. Die Einstellungen bleiben gespeichert; neue Quellen sind
    zunächst eingeschaltet. Der Schieberegler ändert die Kachelgröße, **Neu laden** liest die Mediathek neu ein.
+   Oben in der Seitenleiste zeigt die **Speicheranzeige**, wie viel Platz auf dem Handy frei ist und wie
+   viel davon Fotos und Videos belegen.
    Unter **Jahre** lässt sich jedes Jahr einzeln ein- und ausblenden.
    Die **Zeitleiste** am rechten Rand zeigt Jahre und Monate; Überfahren zeigt den Monat an der Stelle,
    Klicken oder Ziehen springt dorthin.
