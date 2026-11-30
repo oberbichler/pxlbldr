@@ -8,8 +8,9 @@
   --border: #c4c7c5;
   --accent: #0b57d0;
   --accent-text: #ffffff;
-  --accent-soft: #d3e3fd;
+  --accent-soft: #c2d7fb;
   --on-accent-soft: #041e49;
+  --video: #e37400;
   --danger: #b3261e;
   --danger-bg: #f9dedc;
   --ok: #146c2e;
@@ -39,10 +40,11 @@
     --text: #e3e3e3;
     --muted: #a8abaf;
     --border: #444746;
-    --accent: #a8c7fa;
-    --accent-text: #062e6f;
-    --accent-soft: #004a77;
-    --on-accent-soft: #c2e7ff;
+    --accent: #7cacf8;
+    --accent-text: #041e49;
+    --accent-soft: #0b4ea8;
+    --on-accent-soft: #e8f0fe;
+    --video: #fbbc04;
     --danger: #f2b8b5;
     --danger-bg: #601410;
     --ok: #6dd58c;
@@ -2771,4 +2773,63 @@ button.year-item.on {
   z-index: 5;
   margin: 0;
   padding: 0 16px;
+}
+
+/* Stronger colours */
+.seg-videos {
+  background: var(--video);
+}
+
+.storage-legend .seg-videos {
+  background: var(--video);
+}
+
+.tile.selected {
+  background: var(--accent-soft);
+}
+
+.viewer {
+  --v-accent: #7cacf8;
+}
+
+/* Toolbar right side: zoom pill, then icon buttons */
+.zoom {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.zoom input {
+  width: 120px;
+  accent-color: var(--accent);
+}
+
+button.zoom-step {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  color: var(--muted);
+}
+
+button.zoom-step:not(:disabled):hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+button.zoom-step:disabled {
+  opacity: 0.35;
+}
+
+.toolbar-row > .zoom {
+  margin-right: 8px;
 }
