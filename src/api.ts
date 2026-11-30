@@ -54,6 +54,10 @@ export const originalPath = (serial: string, id: number) =>
 export const mediaDetails = (serial: string, id: number) =>
   invoke<MediaDetails>("media_details", { serial, id });
 
+/** `asset://` URL of the video inside a motion photo (extracted from the cached original). */
+export const motionVideoUrl = async (serial: string, id: number) =>
+  convertFileSrc(await invoke<string>("motion_video_path", { serial, id }));
+
 /** `asset://` URL of the cached original, for `<video src>`. */
 export const originalFileUrl = async (serial: string, id: number) =>
   convertFileSrc(await originalPath(serial, id));

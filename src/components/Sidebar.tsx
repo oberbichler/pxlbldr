@@ -56,11 +56,13 @@ export function Sidebar(p: Props) {
   const allOff = sources.every((s) => p.disabledSources.has(s.name));
   return (
     <nav className="sidebar" aria-label="Filter" style={{ width: p.width }}>
-      <DeviceMenu
-        serial={p.serial} name={p.deviceName} devices={p.devices} locked={p.switchLocked}
-        tone={p.indicator.tone} onSwitch={p.onSwitch}
-      />
-      <StorageBar entries={p.entries} storage={p.storage} />
+      <div className="phone-card">
+        <DeviceMenu
+          serial={p.serial} name={p.deviceName} devices={p.devices} locked={p.switchLocked}
+          tone={p.indicator.tone} onSwitch={p.onSwitch}
+        />
+        <StorageBar entries={p.entries} storage={p.storage} />
+      </div>
       <div className="sidebar-scroll">
         <section>
           <h3 className="sidebar-head">Medientyp</h3>

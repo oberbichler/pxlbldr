@@ -6,6 +6,7 @@ pub mod device;
 pub mod export;
 pub mod fsutil;
 pub mod media;
+pub mod motion;
 pub mod thumbs;
 pub mod trash;
 
@@ -34,6 +35,7 @@ pub fn run() {
             commands::cancel_trash,
             commands::set_adb_path,
             commands::original_path,
+            commands::motion_video_path,
             commands::media_details,
         ])
         .run(tauri::generate_context!())

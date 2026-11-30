@@ -722,6 +722,25 @@ pub async fn original_path(
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Local path of the video inside a motion photo (extracted once from the cached original, next
+/// to it). Read-only on the phone. Fails if the item has no embedded video.
+#[tauri::command]
+pub async fn motion_video_path(
+    state: State<'_, AppState>,
+    serial: String,
+    id: u64,
+) -> Result<String, String> {
+    let original = original_path(state, serial, id).await?;
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        crate::motion::extract_motion_video(Path::new(&original))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("Bewegung konnte nicht gelesen werden: {e}"))?
+    .ok_or_else(|| "Dieses Foto enthält kein Bewegungsvideo.".to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// EXIF capture details of one item (read-only: parses the first 256 KiB of the file).
 /// Videos and files without readable EXIF yield empty details, not an error.
 #[tauri::command]
