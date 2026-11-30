@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
-- **Überarbeitete Oberfläche im Stil von Google Fotos**: Bilder im echten Seitenverhältnis (Zeilen im
-  Blocksatz), Videodauer auf der Kachel, Auswahlkreise erst beim Überfahren, eine blaue Auswahlleiste mit
-  den Aktionen nur bei Auswahl, Export-Fortschritt als Karte unten rechts statt als Dialog.
+- **Neues Design im Stil von Google Fotos / Material 3**: Bilder im echten Seitenverhältnis (Zeilen im
+  Blocksatz), Videodauer auf der Kachel, Auswahlkreise erst beim Überfahren, eine Auswahlleiste mit den
+  Aktionen nur bei Auswahl (über der oberen Leiste, nichts verschiebt sich), Export-Fortschritt als Karte
+  unten rechts statt als Dialog, integrierte Titelleiste.
+- **Export etwa 5× schneller** bei vielen kleinen Dateien: 4 Dateien parallel, Prüfsummen auf dem Handy
+  gebündelt (gemessen: 202 Dateien in 3,6 s statt 18 s). Alle Prüfungen pro Datei bleiben.
+- **Motion-Fotos**: In der Detailansicht spielt „Bewegung“ (Taste M) das eingebettete Video ab.
+- **Ganzen Monat oder ganzes Jahr auswählen** über den Haken am Monats- bzw. Jahreskopf.
+- **⌘A** wählt alle sichtbaren Elemente aus (vorher fing das macOS-Menü die Taste ab); Knopf
+  „Auswahl aufheben“.
 - Filter: **Medientyp** (Alle / Fotos / Videos) und **Jahr** (Dropdown: alle oder eines) als
   Einzelauswahl, Quellen weiterhin mehrfach.
 - Zeitleiste: jedes Jahr bekommt einen eigenen Abschnitt mit Beschriftung, auch die alten Jahre, die
