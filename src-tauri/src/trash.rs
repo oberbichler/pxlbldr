@@ -38,10 +38,10 @@ const CHANGED: &str = "Datei hat sich auf dem Handy geändert";
 const UNREACHABLE: &str = "Handy nicht erreichbar";
 const TRASH_FAILED: &str = "In den Papierkorb verschieben fehlgeschlagen";
 
-/// Entries per batch. Each batch costs one `content update` and one `content query` (about
-/// 1.3 s each on a Pixel, they start a JVM on the phone) instead of two per file. It is also the
-/// granularity of cancel and progress.
-const BATCH_ENTRIES: usize = 50;
+/// Entries per batch. A batch runs its per-item updates concurrently and confirms them all with
+/// ONE `content query` (each `content` call starts a JVM on the phone, ~1.3 s) instead of one
+/// query per file. It is also the granularity of cancel and progress.
+const BATCH_ENTRIES: usize = 24;
 /// Files per `stat_hash_many` shell call (keeps the command well below adb's limits).
 const STAT_CHUNK: usize = 32;
 

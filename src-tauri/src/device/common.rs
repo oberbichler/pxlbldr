@@ -70,11 +70,11 @@ fn id_in(ids: &[u64]) -> Option<String> {
     Some(shell_quote(&format!("_id IN ({})", list.join(","))))
 }
 
-/// Batch form of `trash_cmd`: moves exactly the rows with these ids to the trash.
-pub(crate) fn trash_many_cmd(ids: &[u64]) -> Option<String> {
-    id_in(ids)
-        .map(|w| format!("content update --uri {MEDIA_URI} --where {w} --bind is_trashed:i:1"))
-}
+/// How many single `trash_cmd` calls run at once. MediaStore refuses a bulk trash with a
+/// selection ("Movement of … which isn't part of well-defined collection not allowed"), so
+/// batching means running the per-item update concurrently. Each `content` call starts a JVM
+/// on the phone (~1.3 s); measured on a Pixel 8: 8 parallel ⇒ ~0.2 s per call.
+pub(crate) const TRASH_PARALLEL: usize = 8;
 
 /// Batch form of `is_trashed_cmd`: lists which of `ids` are still visible (not trashed).
 pub(crate) fn remaining_cmd(ids: &[u64]) -> Option<String> {
@@ -425,14 +425,9 @@ mod tests {
     #[test]
     fn batch_commands_list_exact_ids_and_refuse_empty() {
         assert_eq!(
-            trash_many_cmd(&[12, 3]).unwrap(),
-            "content update --uri content://media/external/file --where '_id IN (12,3)' --bind is_trashed:i:1"
-        );
-        assert_eq!(
             remaining_cmd(&[7]).unwrap(),
             "content query --uri content://media/external/file --projection _id --where '_id IN (7)'"
         );
-        assert!(trash_many_cmd(&[]).is_none());
         assert!(remaining_cmd(&[]).is_none());
     }
 

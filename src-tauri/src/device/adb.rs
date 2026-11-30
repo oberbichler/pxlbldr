@@ -1,11 +1,12 @@
 //! adb binary location, `adb devices -l` parsing, and the CLI `AdbDevice` backend.
 use super::common::{
-    check_content_output, classify, is_trashed_cmd, list_media_cmd, media_thumbnail_cmd,
-    parse_is_trashed, parse_media_listing, parse_remaining, parse_stat_hash, parse_stat_hash_many,
-    read_head_cmd, remaining_cmd, stat_hash_cmd, stat_hash_many_cmd, trash_cmd, trash_many_cmd,
-    validate_media_thumb,
+    TRASH_PARALLEL, check_content_output, classify, is_trashed_cmd, list_media_cmd,
+    media_thumbnail_cmd, parse_is_trashed, parse_media_listing, parse_remaining, parse_stat_hash,
+    parse_stat_hash_many, read_head_cmd, remaining_cmd, stat_hash_cmd, stat_hash_many_cmd,
+    trash_cmd, validate_media_thumb,
 };
 use super::{Device, DeviceError, DeviceInfo, DeviceState, RawMedia, RemoteFileInfo};
+use futures_util::{StreamExt, stream};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
@@ -137,12 +138,15 @@ impl Device for AdbDevice {
         }
     }
 
-    /// Batch form of `trash` (still the only kind of write the app issues).
+    /// `trash` for many ids, `TRASH_PARALLEL` at a time (still the only kind of write).
     async fn trash_many(&self, ids: &[u64]) -> Result<(), DeviceError> {
-        match trash_many_cmd(ids) {
-            Some(cmd) => self.content(&cmd).await.map(|_| ()),
-            None => Ok(()),
-        }
+        // One update per id (bulk updates are refused), several at a time.
+        let results: Vec<Result<(), DeviceError>> = stream::iter(ids.to_vec())
+            .map(|id| self.trash(id))
+            .buffer_unordered(TRASH_PARALLEL)
+            .collect()
+            .await;
+        results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
     }
 
     async fn remaining(&self, ids: &[u64]) -> Result<HashSet<u64>, DeviceError> {
