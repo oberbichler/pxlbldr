@@ -1,17 +1,48 @@
 name: Release
 
-# Push a tag like `v0.1.0` to build the macOS universal installer, attach it to a
-# GitHub release and update the Homebrew cask in oberbichler/homebrew-tap.
+# Runs on every push to main: when the version in src-tauri/tauri.conf.json has no `v<version>` tag
+# yet, it builds the macOS universal installer, creates the tag and GitHub release and updates the
+# Homebrew cask in oberbichler/homebrew-tap. Building on main (not on a tag) lets the Rust cache of
+# the previous release be reused, which makes the release build much faster.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          tag="v${version}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --silent 2>/dev/null; then
+            echo "${tag} already exists, nothing to release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build (macOS universal)
+    needs: version
+    if: needs.version.outputs.release == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -21,6 +52,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          shared-key: release-universal
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -30,23 +62,24 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: pxlbldr ${{ github.ref_name }}
+          tagName: ${{ needs.version.outputs.tag }}
+          releaseName: pxlbldr ${{ needs.version.outputs.tag }}
           releaseBody: See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md) for details.
+          releaseCommitish: ${{ github.sha }}
           releaseDraft: false
           prerelease: false
           args: --target universal-apple-darwin
 
   cask:
     name: Update Homebrew cask
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     steps:
       - name: Write and push the cask
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           if [ -z "$TAP_TOKEN" ]; then
             echo "::warning::HOMEBREW_TAP_TOKEN not set, skipping the cask update"
