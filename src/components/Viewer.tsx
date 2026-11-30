@@ -62,6 +62,28 @@ function saveInfoOpen(open: boolean) {
   }
 }
 
+const HDR_KEY = "pxlbldr.viewerHdr";
+
+/** The WebView can cap HDR (Ultra HDR gain-map photos, HDR video) to SDR brightness. */
+export const HDR_TOGGLE_SUPPORTED =
+  typeof CSS !== "undefined" && CSS.supports?.("dynamic-range-limit", "standard") === true;
+
+function loadHdr(): boolean {
+  try {
+    return localStorage.getItem(HDR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveHdr(on: boolean) {
+  try {
+    localStorage.setItem(HDR_KEY, on ? "1" : "0");
+  } catch {
+    // storage unavailable: HDR just starts off next time
+  }
+}
+
 /** Top bar visibility: hides after AUTO_HIDE_MS without activity unless pinned. */
 function useAutoHide(pinned: boolean): { visible: boolean; poke: () => void } {
   const last = useRef(Date.now());
@@ -85,6 +107,8 @@ function useAutoHide(pinned: boolean): { visible: boolean; poke: () => void } {
 export function Viewer(p: Props) {
   const { serial, entry, selected, hasPrev, hasNext, actionsDisabled } = p;
   const [infoOpen, setInfoOpen] = useState(loadInfoOpen);
+  // Off by default: Pixel photos are Ultra HDR and would glow brighter than the rest of the UI.
+  const [hdr, setHdr] = useState(loadHdr);
   const [menuOpen, setMenuOpen] = useState(false);
   const [barHover, setBarHover] = useState(false);
   const { visible: chrome, poke } = useAutoHide(menuOpen || p.flowOpen || barHover);
@@ -96,6 +120,7 @@ export function Viewer(p: Props) {
   live.current = { p, menuOpen };
 
   useEffect(() => saveInfoOpen(infoOpen), [infoOpen]);
+  useEffect(() => saveHdr(hdr), [hdr]);
   useEffect(() => setMenuOpen(false), [entry.id]);
   useEffect(() => rootRef.current?.focus({ preventScroll: true }), []);
 
@@ -135,6 +160,10 @@ export function Viewer(p: Props) {
         case "I":
           setInfoOpen((o) => !o);
           break;
+        case "h":
+        case "H":
+          if (HDR_TOGGLE_SUPPORTED) setHdr((h) => !h);
+          break;
         case "Delete":
         case "Backspace":
           if (!p.actionsDisabled) p.onTrash();
@@ -164,7 +193,7 @@ export function Viewer(p: Props) {
   return (
     <div
       ref={rootRef} tabIndex={-1}
-      className={chrome ? "viewer" : "viewer idle"}
+      className={`viewer${chrome ? "" : " idle"}${hdr ? " hdr" : ""}`}
       role="dialog" aria-modal="true" aria-label={entry.name}
       onMouseMove={poke} onPointerDown={poke}
     >
@@ -204,6 +233,13 @@ export function Viewer(p: Props) {
             title={selected ? "Abwählen (X)" : "Auswählen (X)"}>
             <Check state={selected ? "on" : "off"} />
           </button>
+          {HDR_TOGGLE_SUPPORTED && (
+            <button type="button" className={hdr ? "vbtn vhdr active" : "vbtn vhdr"} onClick={() => setHdr((h) => !h)}
+              aria-pressed={hdr} aria-label="HDR"
+              title={hdr ? "HDR aus: Helligkeit wie der Rest der App (H)" : "HDR an: volle Helligkeit bei HDR-Fotos und -Videos (H)"}>
+              HDR
+            </button>
+          )}
           <button type="button" className={infoOpen ? "vbtn active" : "vbtn"} onClick={() => setInfoOpen((o) => !o)}
             aria-pressed={infoOpen} aria-label="Info" title={infoOpen ? "Info ausblenden (I)" : "Info einblenden (I)"}>
             <IconInfo />

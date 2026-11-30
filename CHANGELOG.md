@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Detailansicht zeigt Pixel-Fotos (Ultra HDR) und HDR-Videos standardmäßig in normaler Helligkeit,
+  passend zur Übersicht. Der neue **HDR**-Schalter in der Leiste (Taste **H**) zeigt die volle
+  HDR-Helligkeit; die Wahl wird gespeichert.
+
 ## 0.2.0
 
 - **Einstellungen** (Zahnrad oben rechts oder ⌘,) mit einer **Vorlage für Ordner und Dateinamen** beim

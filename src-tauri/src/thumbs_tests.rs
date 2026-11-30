@@ -100,7 +100,7 @@ fn plain_jpeg_has_no_exif_thumbnail() {
 
 #[test]
 fn make_thumb_rotates_by_mediastore_degrees() {
-    let src = jpeg(4000, 3000);
+    let src = jpeg(800, 600);
     assert_eq!(dims(&make_thumb(&src, 90, 320).unwrap()), (240, 320));
     assert_eq!(dims(&make_thumb(&src, 270, 320).unwrap()), (240, 320));
     assert_eq!(dims(&make_thumb(&src, 180, 320).unwrap()), (320, 240));
@@ -139,7 +139,7 @@ fn make_thumb_undecodable_is_unsupported() {
 
 #[test]
 fn exif_thumb_used_only_when_aspect_matches() {
-    let f = jpeg_with_exif_thumb(4000, 3000, 160, 120);
+    let f = jpeg_with_exif_thumb(640, 480, 160, 120);
     let t = thumb_from_exif(&f, 4000, 3000, 0).expect("4:3 matches");
     assert_eq!(dims(&t), (160, 120));
     // 90°: thumb is stored unrotated like the main image (MediaStore w/h are stored dims).
@@ -157,7 +157,7 @@ fn exif_thumb_used_only_when_aspect_matches() {
 
 #[test]
 fn exif_thumb_scaled_down_to_max_edge() {
-    let f = jpeg_with_exif_thumb(4000, 3000, 400, 300);
+    let f = jpeg_with_exif_thumb(640, 480, 400, 300);
     assert_eq!(
         dims(&thumb_from_exif(&f, 4000, 3000, 0).unwrap()),
         (320, 240)
@@ -353,7 +353,7 @@ async fn get_uses_exif_thumb_without_pull_and_caches() {
         "image/jpeg",
         4000,
         3000,
-        big(jpeg_with_exif_thumb(4000, 3000, 160, 120)),
+        big(jpeg_with_exif_thumb(640, 480, 160, 120)),
     );
     let (svc, dir) = service(dev.clone());
     let t = svc.get(&it).await.unwrap();
