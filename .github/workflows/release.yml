@@ -4,6 +4,7 @@ name: Release
 # yet, it builds the macOS universal installer, creates the tag and GitHub release and updates the
 # Homebrew cask in oberbichler/homebrew-tap. Building on main (not on a tag) lets the Rust cache of
 # the previous release be reused, which makes the release build much faster.
+# Started by hand (workflow_dispatch) for an already released version, it only updates the cask.
 on:
   push:
     branches: [main]
@@ -73,6 +74,9 @@ jobs:
   cask:
     name: Update Homebrew cask
     needs: [version, build]
+    if: >-
+      always() && (needs.build.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' && needs.version.outputs.release == 'false'))
     runs-on: ubuntu-latest
     steps:
       - name: Write and push the cask
@@ -92,6 +96,12 @@ jobs:
 
           # Tolerate a pasted secret with trailing newline/whitespace, and keep the token out of the URL.
           TAP_TOKEN=$(printf '%s' "$TAP_TOKEN" | tr -d '[:space:]')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${TAP_TOKEN}" \
+            https://api.github.com/repos/oberbichler/homebrew-tap)
+          if [ "$code" != "200" ]; then
+            echo "::error::HOMEBREW_TAP_TOKEN is not accepted by GitHub (HTTP ${code}): expired, revoked or not a complete token. Create a fine-grained token for oberbichler/homebrew-tap with Contents: read and write."
+            exit 1
+          fi
           auth=$(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 -w0)
           git -c http.extraHeader="AUTHORIZATION: basic ${auth}" \
             clone https://github.com/oberbichler/homebrew-tap.git tap
