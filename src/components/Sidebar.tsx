@@ -79,18 +79,8 @@ export function Sidebar(p: Props) {
           </div>
         </section>
         <section>
-          <h3 className="sidebar-head"><label htmlFor="year-select">Jahr</label></h3>
-          <div className="select-wrap">
-            <select
-              id="year-select" value={p.year ?? ""}
-              onChange={(e) => p.onYear(e.target.value === "" ? null : e.target.value)}
-            >
-              <option value="">Alle Jahre ({formatCount(allYears)})</option>
-              {years.map((y) => (
-                <option key={y.year} value={y.year}>{y.year} ({formatCount(y.count)})</option>
-              ))}
-            </select>
-          </div>
+          <h3 className="sidebar-head">Jahr</h3>
+          <YearMenu year={p.year} years={years} allYears={allYears} onYear={p.onYear} />
         </section>
         <section>
           <h3 className="sidebar-head">
@@ -126,7 +116,7 @@ export function Sidebar(p: Props) {
   );
 }
 
-/** Phone storage as one bar: photos, videos, other, free (all from the loaded library + `df`). */
+/** Phone storage: free space large, a segmented bar and a legend with right-aligned sizes. */
 function StorageBar({ entries, storage }: { entries: Entry[]; storage: Library["storage"] }) {
   const s = useMemo(() => storageSplit(entries, storage), [entries, storage]);
   if (!s) return null;
@@ -134,25 +124,95 @@ function StorageBar({ entries, storage }: { entries: Entry[]; storage: Library["
     { key: "photos", label: "Fotos", bytes: s.photos },
     { key: "videos", label: "Videos", bytes: s.videos },
     { key: "other", label: "Sonstiges", bytes: s.other },
+    { key: "free", label: "Frei", bytes: s.free },
   ];
+  const usedPct = Math.round(((s.total - s.free) / s.total) * 100);
   return (
     <div
       className="storage"
       title="Speicher für Apps und Daten. Fotos im Android-Papierkorb belegen weiter Platz, bis sie nach 30 Tagen gelöscht werden."
     >
       <div className="storage-head">
-        <span>Speicher</span>
-        <span><b>{formatBytes(s.free)}</b> frei von {formatBytes(s.total)}</span>
+        <span className="storage-free"><b>{formatBytes(s.free)}</b> frei</span>
+        <span className="storage-of">{usedPct} % von {formatBytes(s.total)} belegt</span>
       </div>
       <div className="storage-bar" role="img"
-        aria-label={`Fotos ${formatBytes(s.photos)}, Videos ${formatBytes(s.videos)}, Sonstiges ${formatBytes(s.other)}, frei ${formatBytes(s.free)}`}>
-        {parts.map((x) => <i key={x.key} className={`seg-${x.key}`} style={{ width: `${pct(x.bytes, s.total)}%` }} />)}
-      </div>
-      <div className="storage-legend">
-        {parts.map((x) => (
-          <span key={x.key}><i className={`seg-${x.key}`} />{x.label} {formatBytes(x.bytes)}</span>
+        aria-label={parts.map((x) => `${x.label} ${formatBytes(x.bytes)}`).join(", ")}>
+        {parts.slice(0, 3).map((x) => (
+          <i key={x.key} className={`seg-${x.key}`} style={{ width: `${pct(x.bytes, s.total)}%` }} />
         ))}
       </div>
+      <dl className="storage-legend">
+        {parts.map((x) => (
+          <div key={x.key}>
+            <dt><i className={`seg-${x.key}`} />{x.label}</dt>
+            <dd>{formatBytes(x.bytes)}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+/** Year filter as a Material menu: "Alle Jahre" or one year, each with its count. */
+function YearMenu({ year, years, allYears, onYear }: {
+  year: string | null;
+  years: { year: string; count: number }[];
+  allYears: number;
+  onYear: (y: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (ev: PointerEvent) => {
+      if (!ref.current?.contains(ev.target as Node)) setOpen(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open]);
+  const items = [{ value: null as string | null, label: "Alle Jahre", count: allYears }, ...years.map((y) => ({ value: y.year, label: y.year, count: y.count }))];
+  const current = items.find((x) => x.value === year) ?? items[0];
+  const pick = (v: string | null) => {
+    onYear(v);
+    setOpen(false);
+  };
+  return (
+    <div className="year-menu" ref={ref}>
+      <button
+        type="button" className={open ? "year-button open" : "year-button"} aria-haspopup="listbox" aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <span>{current.label}</span>
+        <span className="year-count">{formatCount(current.count)}</span>
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+      {open && (
+        <div className="year-list" role="listbox" aria-label="Jahr">
+          {items.map((x) => (
+            <button
+              key={x.label} type="button" role="option" aria-selected={x.value === year}
+              className={x.value === year ? "year-item on" : "year-item"} onClick={() => pick(x.value)}
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" className="year-tick">
+                <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span>{x.label}</span>
+              <span className="year-count">{formatCount(x.count)}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

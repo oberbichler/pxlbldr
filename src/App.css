@@ -2593,3 +2593,182 @@ progress {
 .tl-hover {
   z-index: 2;
 }
+
+/* Storage card (v2) */
+.phone-card .storage {
+  gap: 10px;
+  padding: 6px 14px 14px;
+}
+
+.storage-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+.storage-free {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.storage-free b {
+  font-size: 22px;
+  font-weight: 400;
+  color: var(--text);
+  margin-right: 4px;
+}
+
+.storage-of {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.storage-bar {
+  height: 8px;
+  gap: 2px;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+
+.storage-bar i {
+  border-radius: 4px;
+}
+
+.storage-bar i + i {
+  border-left: 0;
+}
+
+.seg-free {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.storage-legend {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.storage-legend div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.storage-legend dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+
+.storage-legend dd {
+  margin: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+/* Year menu (Material exposed dropdown) */
+.year-menu {
+  position: relative;
+  margin: 0 4px;
+}
+
+button.year-button {
+  width: 100%;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: transparent;
+  font-weight: 400;
+  text-align: left;
+}
+
+button.year-button > span:first-child {
+  flex: 1;
+}
+
+button.year-button.open {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.year-count {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.year-list {
+  position: absolute;
+  z-index: 30;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 8px 0;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--elev-3);
+}
+
+button.year-item {
+  width: 100%;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-weight: 400;
+  text-align: left;
+}
+
+button.year-item > span:nth-child(2) {
+  flex: 1;
+}
+
+button.year-item:not(:disabled):hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+button.year-item.on {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+}
+
+.year-tick {
+  visibility: hidden;
+}
+
+.year-item.on .year-tick {
+  visibility: visible;
+}
+
+/* Selection mode replaces the top app bar in place (Google Fotos): nothing below moves */
+.toolbar {
+  position: relative;
+}
+
+.selbar {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  margin: 0;
+  padding: 0 16px;
+}
