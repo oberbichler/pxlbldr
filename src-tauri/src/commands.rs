@@ -1253,17 +1253,16 @@ mod tests {
             &cancel,
             |p| {
                 seen.push(p.done);
-                if p.done == 1 {
-                    cancel.store(true, Ordering::SeqCst);
-                }
+                // Cancel on the up-front report: the first batch must not start.
+                cancel.store(true, Ordering::SeqCst);
             },
         )
         .await
         .unwrap();
         assert!(r.cancelled);
-        assert_eq!(r.trashed, vec![1]);
-        assert_eq!(seen, vec![0, 1]);
-        assert_eq!(d.trashed_ids(), vec![1]);
+        assert!(r.trashed.is_empty());
+        assert_eq!(seen, vec![0]);
+        assert!(d.trashed_ids().is_empty());
     }
 
     #[test]

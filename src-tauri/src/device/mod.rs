@@ -148,6 +148,52 @@ pub trait Device: Send + Sync {
     ) -> impl Future<Output = Result<Vec<u8>, DeviceError>> + Send;
     fn trash(&self, id: u64) -> impl Future<Output = Result<(), DeviceError>> + Send;
     fn is_trashed(&self, id: u64) -> impl Future<Output = Result<bool, DeviceError>> + Send;
+
+    /// `stat_hash` for several files; one result per path, in order. Backends override this
+    /// with a single shell call.
+    fn stat_hash_many(
+        &self,
+        paths: &[&str],
+    ) -> impl Future<Output = Vec<Result<RemoteFileInfo, DeviceError>>> + Send {
+        async move {
+            let mut out = Vec::with_capacity(paths.len());
+            for p in paths {
+                out.push(self.stat_hash(p).await);
+            }
+            out
+        }
+    }
+
+    /// Moves exactly `ids` to the trash. An error may leave some of them trashed: callers
+    /// always confirm with `remaining`. Backends override this with a single `content update`.
+    fn trash_many(&self, ids: &[u64]) -> impl Future<Output = Result<(), DeviceError>> + Send {
+        async move {
+            let mut first_err = None;
+            for &id in ids {
+                if let Err(e) = self.trash(id).await {
+                    first_err.get_or_insert(e);
+                }
+            }
+            first_err.map_or(Ok(()), Err)
+        }
+    }
+
+    /// Which of `ids` are still visible, i.e. NOT in the trash. Backends override this with a
+    /// single `content query`.
+    fn remaining(
+        &self,
+        ids: &[u64],
+    ) -> impl Future<Output = Result<std::collections::HashSet<u64>, DeviceError>> + Send {
+        async move {
+            let mut left = std::collections::HashSet::new();
+            for &id in ids {
+                if !self.is_trashed(id).await? {
+                    left.insert(id);
+                }
+            }
+            Ok(left)
+        }
+    }
 }
 
 /// Quote a string for the Android device shell (single quotes, `'` -> `'\''`).

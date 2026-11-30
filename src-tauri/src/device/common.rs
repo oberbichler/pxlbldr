@@ -60,6 +60,75 @@ pub(crate) fn parse_is_trashed(out: &str) -> Result<bool, DeviceError> {
     }
 }
 
+/// `_id IN (…)` for `ids` (numbers only, so nothing can be injected). `None` for no ids: an
+/// empty list must never reach the phone.
+fn id_in(ids: &[u64]) -> Option<String> {
+    if ids.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = ids.iter().map(u64::to_string).collect();
+    Some(shell_quote(&format!("_id IN ({})", list.join(","))))
+}
+
+/// Batch form of `trash_cmd`: moves exactly the rows with these ids to the trash.
+pub(crate) fn trash_many_cmd(ids: &[u64]) -> Option<String> {
+    id_in(ids)
+        .map(|w| format!("content update --uri {MEDIA_URI} --where {w} --bind is_trashed:i:1"))
+}
+
+/// Batch form of `is_trashed_cmd`: lists which of `ids` are still visible (not trashed).
+pub(crate) fn remaining_cmd(ids: &[u64]) -> Option<String> {
+    id_in(ids).map(|w| format!("content query --uri {MEDIA_URI} --projection _id --where {w}"))
+}
+
+/// Ids in `content query --projection _id` output; "No result found." is the empty set.
+pub(crate) fn parse_remaining(out: &str) -> Result<std::collections::HashSet<u64>, DeviceError> {
+    if out.trim() == "No result found." {
+        return Ok(Default::default());
+    }
+    let mut ids = std::collections::HashSet::new();
+    for line in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let id = line
+            .strip_prefix("Row:")
+            .and_then(|r| r.split_once("_id="))
+            .and_then(|(_, v)| v.trim().parse().ok())
+            .ok_or_else(|| DeviceError::Parse(format!("unexpected query output: {line}")))?;
+        ids.insert(id);
+    }
+    if ids.is_empty() {
+        return Err(DeviceError::Parse(format!(
+            "unexpected query output: {}",
+            out.trim()
+        )));
+    }
+    Ok(ids)
+}
+
+/// Separator line between the per-file sections of `stat_hash_many_cmd`.
+const SECTION: &str = "@@pxlbldr@@";
+
+/// `stat_hash_cmd` for several files in one shell call; a missing file leaves its section
+/// without output (parsed as an error for that file only).
+pub(crate) fn stat_hash_many_cmd(paths: &[&str]) -> String {
+    let list: Vec<String> = paths.iter().map(|p| shell_quote(p)).collect();
+    format!(
+        "for f in {}; do echo {SECTION}; stat -c %s:%Y \"$f\" && sha256sum \"$f\"; done 2>/dev/null; true",
+        list.join(" ")
+    )
+}
+
+pub(crate) fn parse_stat_hash_many(
+    out: &str,
+    n: usize,
+) -> Vec<Result<RemoteFileInfo, DeviceError>> {
+    let sections: Vec<&str> = out.split(&format!("{SECTION}\n")).skip(1).collect();
+    if sections.len() != n {
+        let e = format!("expected {n} stat sections, got {}", sections.len());
+        return (0..n).map(|_| Err(DeviceError::Parse(e.clone()))).collect();
+    }
+    sections.into_iter().map(parse_stat_hash).collect()
+}
+
 /// Classify an adb invocation's outcome. Disconnect markers are looked for in stderr, and
 /// in stdout only on failure (stdout may be binary file content for `read_head`).
 pub(crate) fn classify(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<(), DeviceError> {
@@ -351,5 +420,41 @@ mod tests {
             "content read --uri 'content://media/external/video/media/7/thumbnail'"
         );
         assert!(list_media_cmd().ends_with("--where 'media_type IN (1,3)'"));
+    }
+
+    #[test]
+    fn batch_commands_list_exact_ids_and_refuse_empty() {
+        assert_eq!(
+            trash_many_cmd(&[12, 3]).unwrap(),
+            "content update --uri content://media/external/file --where '_id IN (12,3)' --bind is_trashed:i:1"
+        );
+        assert_eq!(
+            remaining_cmd(&[7]).unwrap(),
+            "content query --uri content://media/external/file --projection _id --where '_id IN (7)'"
+        );
+        assert!(trash_many_cmd(&[]).is_none());
+        assert!(remaining_cmd(&[]).is_none());
+    }
+
+    #[test]
+    fn remaining_parsing() {
+        assert!(parse_remaining("No result found.\n").unwrap().is_empty());
+        let r = parse_remaining("Row: 0 _id=12\nRow: 1 _id=3\n").unwrap();
+        assert_eq!(r, [12, 3].into_iter().collect());
+        assert!(parse_remaining("Error while accessing provider").is_err());
+        assert!(parse_remaining("").is_err());
+    }
+
+    #[test]
+    fn stat_hash_many_sections() {
+        let h = "a".repeat(64);
+        let cmd = stat_hash_many_cmd(&["/sdcard/a b.jpg", "/sdcard/it's.jpg"]);
+        assert!(cmd.starts_with("for f in '/sdcard/a b.jpg' '/sdcard/it'\\''s.jpg'; do"));
+        let out = format!("{SECTION}\n5:100\n{h}  /sdcard/a b.jpg\n{SECTION}\n");
+        let r = parse_stat_hash_many(&out, 2);
+        assert_eq!(r[0].as_ref().unwrap().size, 5);
+        assert!(r[1].is_err(), "missing file is an error for that file only");
+        let r = parse_stat_hash_many("garbage", 2);
+        assert!(r.iter().all(Result::is_err));
     }
 }

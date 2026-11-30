@@ -1,6 +1,6 @@
 //! READ-ONLY smoke tests against a real phone, run against every backend (adb CLI, adb server
 //! socket, direct USB). Never writes to the device (no `trash`), except the explicitly gated
-//! probe tests at the end.
+//! probe tests at the end (they act only on `pxlbldr-probe*.jpg` files pushed for the test).
 //! Run: `PXLBLDR_SERIAL=<serial> cargo test --test adb_smoke -- --ignored --nocapture`
 //! The `usb_*` tests need the adb server STOPPED (`adb kill-server`): it owns the USB interface.
 use pxlbldr_lib::device::server::{self, server_port};
@@ -475,4 +475,81 @@ async fn usb_trash_probe_only() {
     assert!(!dev.is_trashed(id).await.unwrap());
     dev.trash(id).await.expect("trash");
     assert!(dev.is_trashed(id).await.unwrap(), "not confirmed in trash");
+}
+
+/// WRITES to the phone: batch trash (`trash_many` + `remaining`) on probe files only. Runs only
+/// when PXLBLDR_TRASH_PROBE_IDS (comma-separated) is set; refuses unless EVERY id is a
+/// controller-pushed `/storage/emulated/0/Pictures/pxlbldr-probe-*.jpg`. The last id is the
+/// control: it is NOT trashed and must stay visible. Afterwards exactly the trashed probes are
+/// gone from the library and nothing else changed.
+async fn trash_many_probe_only<D: Device>(dev: &D) {
+    let Ok(ids) = std::env::var("PXLBLDR_TRASH_PROBE_IDS") else {
+        return;
+    };
+    let ids: Vec<u64> = ids
+        .split(',')
+        .map(|s| s.trim().parse().expect("numeric id"))
+        .collect();
+    assert!(
+        ids.len() >= 2,
+        "need at least one probe to trash and one control"
+    );
+    let before = dev.list_media().await.expect("list");
+    for id in &ids {
+        let item = before
+            .iter()
+            .find(|m| m.id == *id)
+            .expect("probe id listed");
+        assert!(
+            item.path
+                .starts_with("/storage/emulated/0/Pictures/pxlbldr-probe-")
+                && item.path.ends_with(".jpg"),
+            "refusing: {} is not a probe",
+            item.path
+        );
+    }
+    let (control, to_trash) = ids.split_last().unwrap();
+    // Batch stat_hash on the probes (read-only) as well.
+    let paths: Vec<&str> = ids
+        .iter()
+        .map(|id| before.iter().find(|m| m.id == *id).unwrap().path.as_str())
+        .collect();
+    let infos = dev.stat_hash_many(&paths).await;
+    assert!(infos.iter().all(Result::is_ok), "{infos:?}");
+
+    let t = Instant::now();
+    dev.trash_many(to_trash).await.expect("trash_many");
+    let left = dev.remaining(&ids).await.expect("remaining");
+    println!(
+        "trash_many({}) + remaining: {:?}",
+        to_trash.len(),
+        t.elapsed()
+    );
+    assert_eq!(
+        left,
+        [*control].into_iter().collect(),
+        "only the control may remain"
+    );
+
+    let after = dev.list_media().await.expect("list");
+    let before_ids: std::collections::HashSet<u64> = before.iter().map(|m| m.id).collect();
+    let after_ids: std::collections::HashSet<u64> = after.iter().map(|m| m.id).collect();
+    let gone: std::collections::HashSet<u64> = before_ids.difference(&after_ids).copied().collect();
+    assert_eq!(
+        gone,
+        to_trash.iter().copied().collect(),
+        "exactly the probes left the library"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn server_trash_many_probe_only() {
+    trash_many_probe_only(&srv()).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn usb_trash_many_probe_only() {
+    trash_many_probe_only(&usb_dev()).await;
 }
