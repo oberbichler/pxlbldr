@@ -3,7 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 import type { Entry, Library } from "./types";
 import { loadLibrary, setAdbPath } from "./api";
-import { filterEntries } from "./lib/layout";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { entryYear, filterEntries } from "./lib/layout";
 import { clampSidebarWidth, loadPrefs, savePrefs } from "./lib/prefs";
 import { applyClick, deviceChanged, toggleDay } from "./lib/selection";
 import { isControl, isTextEntry } from "./lib/keys";
@@ -61,7 +62,6 @@ export default function App() {
   const [prefs, setPrefs] = useState(loadPrefs);
   useEffect(() => savePrefs(prefs), [prefs]);
   const disabledSources = useMemo(() => new Set(prefs.disabledSources), [prefs.disabledSources]);
-  const disabledYears = useMemo(() => new Set(prefs.disabledYears), [prefs.disabledYears]);
   const [zoom, setZoom] = useState(160);
 
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
@@ -76,6 +76,9 @@ export default function App() {
   const [exportDirs, setExportDirs] = useState<ReadonlyMap<string, ReadonlyMap<number, string>>>(() => new Map());
   const [viewerId, setViewerId] = useState<number | null>(null);
   const [flow, setFlow] = useState<Flow | null>(null);
+  // A running export only shows a progress card: the grid and detail view stay usable.
+  const [flowModal, setFlowModal] = useState(true);
+  const modalOpen = flow !== null && flowModal;
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   // Library load when a phone becomes live (first connect, switch, reconnect) or on reload; stale
@@ -117,9 +120,14 @@ export default function App() {
 
   const entries = library?.entries ?? EMPTY;
   const byId = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries]);
+  // A remembered year this phone has no photos from shows everything instead of nothing.
+  const activeYear = useMemo(
+    () => (prefs.year !== null && entries.some((e) => entryYear(e) === prefs.year) ? prefs.year : null),
+    [entries, prefs.year],
+  );
   const visible = useMemo(
-    () => filterEntries(entries, { photos: prefs.photos, videos: prefs.videos, disabledSources, disabledYears }),
-    [entries, prefs.photos, prefs.videos, disabledSources, disabledYears],
+    () => filterEntries(entries, { media: prefs.media, disabledSources, year: activeYear }),
+    [entries, prefs.media, disabledSources, activeYear],
   );
   const order = useMemo(() => visible.map((e) => e.id), [visible]);
 
@@ -151,8 +159,8 @@ export default function App() {
     () => (settingsOpen ? pickSamples(selectedEntries, library?.entries ?? []) : []),
     [settingsOpen],
   );
-  const live = useRef({ selected, anchor, order, viewerId, flow, selectedEntries, visible, settingsOpen });
-  live.current = { selected, anchor, order, viewerId, flow, selectedEntries, visible, settingsOpen };
+  const live = useRef({ selected, anchor, order, viewerId, flow, modalOpen, selectedEntries, visible, settingsOpen });
+  live.current = { selected, anchor, order, viewerId, flow, modalOpen, selectedEntries, visible, settingsOpen };
 
   const onTileClick = useCallback((id: number, mods: ClickMods) => {
     const { selected, order, anchor } = live.current;
@@ -180,8 +188,8 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      const { flow, viewerId, selected, anchor, order, settingsOpen } = live.current;
-      if (flow || settingsOpen) return; // dialogs handle their own keys
+      const { modalOpen, viewerId, selected, anchor, order, settingsOpen } = live.current;
+      if (modalOpen || settingsOpen) return; // dialogs handle their own keys
       if (viewerId !== null) return; // the detail view handles its own keys
       if (isTextEntry(ev.target)) return;
       if (ev.key === "a" && (ev.metaKey || ev.ctrlKey)) {
@@ -200,18 +208,25 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // ⌘, opens the settings (not while an export/trash dialog or the detail view is open).
+  // App menu (native ⌘A / ⌘, would not reach the web view): "Alles auswählen" selects all visible
+  // tiles, or the text of a focused field; "Einstellungen …" opens the settings.
   useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      const { flow, viewerId } = live.current;
-      // Not over the detail view, which handles its own keys.
-      if (ev.key === "," && ev.metaKey && !flow && viewerId === null) {
-        ev.preventDefault();
-        setSettingsOpen(true);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const offs: Promise<UnlistenFn>[] = [
+      listen("menu-select-all", () => {
+        const { modalOpen, viewerId, settingsOpen, order } = live.current;
+        if (isTextEntry(document.activeElement)) {
+          document.execCommand("selectAll");
+          return;
+        }
+        if (modalOpen || settingsOpen || viewerId !== null) return;
+        setSelected(new Set(order));
+      }),
+      listen("menu-settings", () => {
+        const { flow, viewerId } = live.current;
+        if (!flow && viewerId === null) setSettingsOpen(true);
+      }),
+    ];
+    return () => offs.forEach((p) => p.then((off) => off()));
   }, []);
 
   /** Starts a flow for the grid selection, or for `entryIds` (detail view; the viewer stays open). */
@@ -293,6 +308,8 @@ export default function App() {
   if (view.screen !== "library") {
     return (
       <div className="app">
+        {/* Integrated title bar: room for the window buttons and a drag area. */}
+        <div className="titlebar-drag" data-tauri-drag-region />
         {errorBanner}
         <ConnectScreen view={view} onPick={switchTo} onPickAdb={pickAdb} onRetry={refreshDevices} />
         {settings}
@@ -347,11 +364,9 @@ export default function App() {
               serial={libSerial} deviceName={view.label} devices={devices}
               switchLocked={flow !== null} onSwitch={switchTo} indicator={ind}
               entries={entries} visibleCount={visible.length} storage={library?.storage ?? null}
-              photos={prefs.photos} videos={prefs.videos} disabledSources={disabledSources}
-              disabledYears={disabledYears}
-              onDisabledYears={(off) => setPrefs((p) => ({ ...p, disabledYears: [...off].sort() }))}
-              onPhotos={(photos) => setPrefs((p) => ({ ...p, photos }))}
-              onVideos={(videos) => setPrefs((p) => ({ ...p, videos }))}
+              media={prefs.media} disabledSources={disabledSources} year={activeYear}
+              onMedia={(media) => setPrefs((p) => ({ ...p, media }))}
+              onYear={(year) => setPrefs((p) => ({ ...p, year }))}
               onDisabledSources={(off) => setPrefs((p) => ({ ...p, disabledSources: [...off].sort() }))}
             />
             <ResizeHandle
@@ -374,7 +389,7 @@ export default function App() {
           exported={exported.has(viewerEntry.id)} exportDir={exportDirs.get(libSerial)?.get(viewerEntry.id)}
           selected={selected.has(viewerEntry.id)}
           hasPrev={order.indexOf(viewerEntry.id) > 0} hasNext={order.indexOf(viewerEntry.id) < order.length - 1}
-          flowOpen={flow !== null} actionsDisabled={flow !== null || loading || !readySerial}
+          flowOpen={modalOpen} actionsDisabled={flow !== null || loading || !readySerial}
           disconnected={!connected ? view.banner : null}
           onPrev={() => step(-1)} onNext={() => step(1)} onClose={() => setViewerId(null)}
           onToggleSelect={toggleViewerSelection}
@@ -387,6 +402,7 @@ export default function App() {
         <ExportFlow
           mode={flow.mode} serial={flow.serial} entries={flow.entries}
           onExported={(ids, dir) => onExported(flow.serial, ids, dir)} onError={setError} onClose={closeFlow}
+          onModal={setFlowModal}
         />
       )}
       {flow?.kind === "trash" && (

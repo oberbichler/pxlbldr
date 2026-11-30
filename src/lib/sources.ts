@@ -1,6 +1,6 @@
 // Source groups (where on the phone an entry lives) for the sidebar.
 import type { Entry } from "../types";
-import { entryYear, type MediaFilter } from "./layout";
+import { entryYear, mediaMatches, type MediaFilter } from "./layout";
 
 /** Friendly German group name for a MediaStore `relative_path`; also the group's stable key. */
 export function sourceGroup(relDir: string): string {
@@ -48,36 +48,46 @@ export interface YearCount {
   count: number;
 }
 
-/** Sidebar counts: each toggle counts the entries it stands for under the OTHER filters (media
- * type, source, year). Source rows keep the order of `sourceCounts`, years run newest first; rows
+/** Sidebar counts: each control counts the entries it stands for under the OTHER filters (media
+ * type, sources, year). Source rows keep the order of `sourceCounts`, years run newest first; rows
  * stay even when the other filters empty them. */
 export function facetCounts(
   entries: Entry[],
   f: MediaFilter,
-): { media: { photos: number; videos: number }; sources: SourceCount[]; years: YearCount[] } {
+): {
+  media: { all: number; photos: number; videos: number };
+  sources: SourceCount[];
+  years: YearCount[];
+  /** Count for "Alle Jahre". */
+  allYears: number;
+} {
   const bySource = new Map<string, number>();
   const byYear = new Map<string, number>();
   const allYears = new Set<string>();
   let photos = 0;
   let videos = 0;
+  let inYears = 0;
   for (const e of entries) {
     const g = sourceGroup(e.relDir);
     const y = entryYear(e);
     allYears.add(y);
-    const video = e.kind === "video";
-    const mediaOk = video ? f.videos : f.photos;
+    const mediaOk = mediaMatches(e, f.media);
     const sourceOk = !f.disabledSources.has(g);
-    const yearOk = !f.disabledYears.has(y);
+    const yearOk = f.year === null || y === f.year;
     if (sourceOk && yearOk) {
-      if (video) videos++;
+      if (e.kind === "video") videos++;
       else photos++;
     }
     if (mediaOk && yearOk) bySource.set(g, (bySource.get(g) ?? 0) + 1);
-    if (mediaOk && sourceOk) byYear.set(y, (byYear.get(y) ?? 0) + 1);
+    if (mediaOk && sourceOk) {
+      byYear.set(y, (byYear.get(y) ?? 0) + 1);
+      inYears++;
+    }
   }
   return {
-    media: { photos, videos },
+    media: { all: photos + videos, photos, videos },
     sources: sourceCounts(entries).map((s) => ({ name: s.name, count: bySource.get(s.name) ?? 0 })),
     years: [...allYears].sort((a, b) => b.localeCompare(a)).map((year) => ({ year, count: byYear.get(year) ?? 0 })),
+    allYears: inYears,
   };
 }

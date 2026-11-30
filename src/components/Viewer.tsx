@@ -5,7 +5,7 @@ import {
 } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Entry, MediaDetails } from "../types";
-import { mediaDetails, originalFileUrl, originalUrl, thumbUrl } from "../api";
+import { mediaDetails, motionVideoUrl, originalFileUrl, originalUrl, thumbUrl } from "../api";
 import { errorText, formatBytes } from "../lib/format";
 import {
   cameraName, formatAltitude, formatAperture, formatDuration, formatExifDateTime, formatExposure, formatFocal,
@@ -109,6 +109,9 @@ export function Viewer(p: Props) {
   const [infoOpen, setInfoOpen] = useState(loadInfoOpen);
   // Off by default: Pixel photos are Ultra HDR and would glow brighter than the rest of the UI.
   const [hdr, setHdr] = useState(loadHdr);
+  // Motion photo: plays the embedded video over the still until it ends or is stopped.
+  const [motion, setMotion] = useState(false);
+  useEffect(() => setMotion(false), [entry.id]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [barHover, setBarHover] = useState(false);
   const { visible: chrome, poke } = useAutoHide(menuOpen || p.flowOpen || barHover);
@@ -160,6 +163,10 @@ export function Viewer(p: Props) {
         case "I":
           setInfoOpen((o) => !o);
           break;
+        case "m":
+        case "M":
+          if (p.entry.motion && p.entry.kind !== "video") setMotion((m) => !m);
+          break;
         case "h":
         case "H":
           if (HDR_TOGGLE_SUPPORTED) setHdr((h) => !h);
@@ -207,6 +214,10 @@ export function Viewer(p: Props) {
             />
           )}
 
+        {motion && entry.kind !== "video" && (
+          <MotionView key={entry.id} serial={serial} id={entry.id} onDone={() => setMotion(false)} />
+        )}
+
         {p.disconnected && <div className="viewer-offline" role="status">{p.disconnected}</div>}
 
         <div className="viewer-edge left">
@@ -233,6 +244,17 @@ export function Viewer(p: Props) {
             title={selected ? "Abwählen (X)" : "Auswählen (X)"}>
             <Check state={selected ? "on" : "off"} />
           </button>
+          {entry.motion && entry.kind !== "video" && (
+            <button type="button" className={motion ? "vbtn vhdr active" : "vbtn vhdr"} onClick={() => setMotion((m) => !m)}
+              aria-pressed={motion} aria-label="Bewegung abspielen"
+              title={motion ? "Bewegung stoppen (M)" : "Bewegung abspielen (M)"}>
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <circle cx="12" cy="12" r="3.2" fill="currentColor" />
+                <circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeDasharray="2.4 2.2" />
+              </svg>
+              <span>Bewegung</span>
+            </button>
+          )}
           {HDR_TOGGLE_SUPPORTED && (
             <button type="button" className={hdr ? "vbtn vhdr active" : "vbtn vhdr"} onClick={() => setHdr((h) => !h)}
               aria-pressed={hdr} aria-label="HDR"
@@ -652,6 +674,29 @@ function VideoView({ serial, id, thumb, videoRef }: {
         ref={videoRef} className="viewer-video" src={url} controls autoPlay
         onError={() => setError("Video kann nicht abgespielt werden.")}
       />
+    </div>
+  );
+}
+
+/** The video of a motion photo over the still; plays once with sound, then returns to the still. */
+function MotionView({ serial, id, onDone }: { serial: string; id: number; onDone: () => void }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    motionVideoUrl(serial, id).then(
+      (u) => alive && setUrl(u),
+      (e) => alive && setError(errorText(e)),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [serial, id]);
+  if (error) return <div className="viewer-motion-msg" role="status">{error}</div>;
+  if (!url) return <div className="viewer-motion-msg muted" role="status">Lade Bewegung …</div>;
+  return (
+    <div className="viewer-motion" onClick={onDone}>
+      <video src={url} autoPlay playsInline onEnded={onDone} onError={() => setError("Bewegung kann nicht abgespielt werden.")} />
     </div>
   );
 }

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Überarbeitete Oberfläche im Stil von Google Fotos**: Bilder im echten Seitenverhältnis (Zeilen im
+  Blocksatz), Videodauer auf der Kachel, Auswahlkreise erst beim Überfahren, eine blaue Auswahlleiste mit
+  den Aktionen nur bei Auswahl, Export-Fortschritt als Karte unten rechts statt als Dialog.
+- Filter: **Medientyp** (Alle / Fotos / Videos) und **Jahr** (Dropdown: alle oder eines) als
+  Einzelauswahl, Quellen weiterhin mehrfach.
+- Zeitleiste: jedes Jahr bekommt einen eigenen Abschnitt mit Beschriftung, auch die alten Jahre, die
+  alle im letzten Bildschirm liegen.
 - **Speicheranzeige** in der Seitenleiste: freier und gesamter Speicher des Handys, als Balken
   aufgeteilt in Fotos, Videos und Sonstiges.
 

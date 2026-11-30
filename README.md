@@ -95,16 +95,17 @@ PXLBLDR_SERIAL=<seriennummer> cargo test --test adb_smoke usb_smoke_then_server_
 ## Bedienung
 
 1. **Seitenleiste** (links, über das Symbol ganz links in der Werkzeugleiste ein-/ausblendbar):
-   Unter **Medien** lassen sich **Fotos** (inkl. Screenshots) und **Videos** unabhängig ein- und ausschalten.
-   Unter **Quellen** steht jeder Ordner-Typ des Handys als eigene Zeile mit Anzahl (z. B. Kamera, WhatsApp Bilder,
-   Screenshots, Downloads, Bearbeitet …); jede Quelle ist einzeln an/aus, **Alle** / **Keine** schalten alle um.
-   Unten steht, wie viele Elemente sichtbar sind. Die Einstellungen bleiben gespeichert; neue Quellen sind
-   zunächst eingeschaltet. Der Schieberegler ändert die Kachelgröße, **Neu laden** liest die Mediathek neu ein.
-   Oben in der Seitenleiste zeigt die **Speicheranzeige**, wie viel Platz auf dem Handy frei ist und wie
-   viel davon Fotos und Videos belegen.
-   Unter **Jahre** lässt sich jedes Jahr einzeln ein- und ausblenden.
-   Die **Zeitleiste** am rechten Rand zeigt Jahre und Monate; Überfahren zeigt den Monat an der Stelle,
-   Klicken oder Ziehen springt dorthin.
+   Oben stehen das Handy (mit **Wechseln**) und die **Speicheranzeige**: wie viel Platz frei ist und wie viel
+   davon Fotos und Videos belegen. **Medientyp** zeigt **Alle**, nur **Fotos** (inkl. Screenshots) oder nur
+   **Videos**; **Jahr** zeigt alle Jahre oder genau eines. Unter **Quellen** steht jeder Ordner-Typ des Handys
+   als eigene Zeile mit Anzahl (z. B. Kamera, WhatsApp Bilder, Screenshots, Downloads, Bearbeitet …); jede
+   Quelle ist einzeln an/aus, **Alle** / **Keine** schalten alle um. Die Zahlen berücksichtigen jeweils die
+   anderen Filter. Unten steht, wie viele Elemente sichtbar sind. Die Einstellungen bleiben gespeichert; neue
+   Quellen sind zunächst eingeschaltet. Der Schieberegler ändert die Zeilenhöhe, **Neu laden** liest die
+   Mediathek neu ein.
+   Die Übersicht zeigt die Bilder im **echten Seitenverhältnis** (Zeilen im Blocksatz, wie bei Google Fotos),
+   Videos mit ihrer Dauer. Die **Zeitleiste** am rechten Rand zeigt Jahre und Monate; Überfahren zeigt den
+   Monat an der Stelle, Klicken oder Ziehen springt dorthin.
    Aktionen wirken nur auf sichtbare (gefilterte) Elemente; ausgeblendete Elemente werden abgewählt.
 2. **Auswählen** (wie in Google Fotos): Der runde **Haken** oben links auf jeder Kachel wählt sie aus bzw.
    wieder ab, **Shift+Klick** auf den Haken fügt den Bereich seit dem letzten Klick hinzu. Ein **Klick** auf
@@ -139,7 +140,8 @@ PXLBLDR_SERIAL=<seriennummer> cargo test --test adb_smoke usb_smoke_then_server_
    | **H** | HDR ein/aus (Pixel-Fotos sind Ultra HDR; standardmäßig in normaler Helligkeit) |
    | **Entf / ⌫** | In den Papierkorb (mit Bestätigung) |
    | **Leertaste** | Video: Wiedergabe/Pause · Foto: zurück zur Übersicht |
-4. **Kopieren** exportiert die Auswahl in einen neuen Ordner, ohne etwas am Handy zu ändern.
+4. **Kopieren** exportiert die Auswahl in einen neuen Ordner, ohne etwas am Handy zu ändern. Der Fortschritt
+   steht als Karte unten rechts; währenddessen kann man weiter durch die Übersicht blättern.
    Kopierte und geprüfte Elemente bekommen das Abzeichen **„✓ Kopiert"** (nur für diese Sitzung).
    Wie Ordner und Dateien darin heißen, legt die Vorlage in den **Einstellungen** fest (siehe
    [Export-Ordner](#export-ordner)).

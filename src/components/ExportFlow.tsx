@@ -50,16 +50,22 @@ interface Props {
   onError: (message: string) => void;
   /** Flow finished; `trashed` = the phone library changed and must be reloaded. */
   onClose: (trashed: boolean) => void;
+  /** False while only the (non-modal) progress card is shown. */
+  onModal: (modal: boolean) => void;
 }
 
 /** Kopieren / Übernehmen: pick folder → export → summary → (Übernehmen) confirm → trash. */
-export function ExportFlow({ mode, serial, entries, onExported, onError, onClose }: Props) {
+export function ExportFlow({ mode, serial, entries, onExported, onError, onClose, onModal }: Props) {
   const [step, setStep] = useState<Step>({ kind: "picking" });
   const [progress, setProgress] = useState<Progress | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [trashProgress, setTrashProgress] = useState<TrashProgress | null>(null);
   const [trashAborting, setTrashAborting] = useState(false);
   const exportIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    onModal(step.kind !== "running");
+    return () => onModal(true);
+  }, [step.kind, onModal]);
   const trashInFlight = useRef(false); // synchronous guard: trashExport at most once
   const started = useRef(false);
 

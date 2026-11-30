@@ -80,8 +80,10 @@ interface Props {
 export function DeviceBar(p: Props) {
   const noSel = p.selectedCount === 0 || p.busy;
   return (
-    <header className="toolbar">
-      <div className="toolbar-row">
+    // The window has no separate title bar: the macOS window buttons sit in this bar, and its free
+    // space drags the window.
+    <header className="toolbar" data-tauri-drag-region>
+      <div className="toolbar-row" data-tauri-drag-region>
         <button
           type="button" className={p.sidebarOpen ? "icon-button active" : "icon-button"}
           onClick={p.onToggleSidebar} aria-pressed={p.sidebarOpen}
@@ -97,41 +99,67 @@ export function DeviceBar(p: Props) {
         <span className="muted">
           {p.loading ? "Lade Mediathek …" : p.library ? libraryLine(p.library.totalCount, p.library.totalSize) : ""}
         </span>
-        <span className="spacer" />
-        <label className="zoom" title="Kachelgröße">
-          <span aria-hidden>▫</span>
+        <span className="spacer" data-tauri-drag-region />
+        <div className="zoom" title="Zeilenhöhe der Übersicht">
+          <button
+            type="button" className="zoom-step" aria-label="Kleiner"
+            onClick={() => p.onZoom(Math.max(96, p.zoom - 32))} disabled={p.zoom <= 96}
+          >
+            <ZoomIcon minus />
+          </button>
           <input
             type="range" min={96} max={256} step={8} value={p.zoom}
             onChange={(e) => p.onZoom(Number(e.target.value))}
-            aria-label="Kachelgröße"
+            aria-label="Zeilenhöhe"
           />
-          <span aria-hidden>◻</span>
-        </label>
-        <button onClick={p.onReload} disabled={p.busy || p.loading || !p.connected}>Neu laden</button>
+          <button
+            type="button" className="zoom-step" aria-label="Größer"
+            onClick={() => p.onZoom(Math.min(256, p.zoom + 32))} disabled={p.zoom >= 256}
+          >
+            <ZoomIcon />
+          </button>
+        </div>
+        <button
+          type="button" className="icon-button" onClick={p.onReload} disabled={p.busy || p.loading || !p.connected}
+          title="Mediathek neu laden" aria-label="Neu laden"
+        >
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <path d="M19 12a7 7 0 1 1-2.05-4.95M19 4.5V9h-4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
         <button type="button" className="icon-button" onClick={p.onSettings} title="Einstellungen (⌘,)" aria-label="Einstellungen">
-          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
             <path
-              d="M8.6 2.5h2.8l.4 2.1 1.4.8 2-.7 1.4 2.4-1.6 1.4v1.6l1.6 1.4-1.4 2.4-2-.7-1.4.8-.4 2.1H8.6l-.4-2.1-1.4-.8-2 .7-1.4-2.4 1.6-1.4V9.1L3.4 7.7l1.4-2.4 2 .7 1.4-.8z"
-              fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"
+              d="M10.3 3h3.4l.5 2.5 1.7 1 2.4-.9 1.7 2.9-1.9 1.7v2l1.9 1.7-1.7 2.9-2.4-.9-1.7 1-.5 2.5h-3.4l-.5-2.5-1.7-1-2.4.9-1.7-2.9 1.9-1.7v-2L3.5 8.5l1.7-2.9 2.4.9 1.7-1z"
+              fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"
             />
-            <circle cx="10" cy="10" r="2.4" fill="none" stroke="currentColor" strokeWidth="1.4" />
+            <circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.7" />
           </svg>
         </button>
       </div>
-      <div className={p.selectedCount > 0 ? "toolbar-row actions has-selection" : "toolbar-row actions"}>
-        {p.selectedCount > 0 ? (
-          <>
-            <button className="clear" onClick={p.onClearSelection} title="Auswahl aufheben (Esc)" aria-label="Auswahl aufheben">✕</button>
-            <span className="selection">{selectionLine(p.selectedCount, p.selectedSize)}</span>
-          </>
-        ) : (
-          <span className="hint">Haken zum Auswählen · Klick zum Öffnen · Shift für Bereich</span>
-        )}
-        <span className="spacer" />
-        <button onClick={p.onCopy} disabled={noSel}>Kopieren</button>
-        <button className="primary" onClick={p.onTake} disabled={noSel}>Übernehmen &amp; vom Handy löschen</button>
-        <button className="danger-outline" onClick={p.onTrash} disabled={noSel}>In den Papierkorb</button>
-      </div>
+      {p.selectedCount > 0 && (
+        // Selection bar (Google-Fotos style): only while something is selected.
+        <div className="selbar" role="toolbar" aria-label="Auswahl">
+          <button className="selbar-clear" onClick={p.onClearSelection} title="Auswahl aufheben (Esc)" aria-label="Auswahl aufheben">✕</button>
+          <span className="selection">{selectionLine(p.selectedCount, p.selectedSize)}</span>
+          <button className="selbar-text" onClick={p.onClearSelection} title="Auswahl aufheben (Esc)">Auswahl aufheben</button>
+          <span className="spacer" />
+          <button onClick={p.onCopy} disabled={noSel}>Kopieren</button>
+          <button className="solid" onClick={p.onTake} disabled={noSel}>Übernehmen &amp; vom Handy löschen</button>
+          <button onClick={p.onTrash} disabled={noSel}>In den Papierkorb</button>
+        </div>
+      )}
     </header>
+  );
+}
+
+/** Magnifier with − or +. */
+function ZoomIcon({ minus = false }: { minus?: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M15 15l5 5M7.5 10.5h6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      {!minus && <path d="M10.5 7.5v6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />}
+    </svg>
   );
 }
