@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Zeitleiste** am rechten Rand der Übersicht (wie bei Google Fotos): Jahre und Monate an ihrer
+  Position, Monatsanzeige beim Überfahren und Scrollen, Klicken oder Ziehen springt dorthin.
+
 ## 0.3.0
 
 - Detailansicht zeigt Pixel-Fotos (Ultra HDR) und HDR-Videos standardmäßig in normaler Helligkeit,

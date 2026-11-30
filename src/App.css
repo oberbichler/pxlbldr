@@ -267,7 +267,7 @@ button.icon-button.active {
   display: flex;
 }
 
-.main .grid-scroll {
+.main .grid-wrap {
   min-width: 0;
 }
 
@@ -406,10 +406,23 @@ button.side-row .check {
 }
 
 /* Grid */
+.grid-wrap {
+  flex: 1;
+  position: relative;
+  display: flex;
+  min-height: 0;
+}
+
 .grid-scroll {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
+  /* The timeline rail replaces the scrollbar. */
+  scrollbar-width: none;
+}
+
+.grid-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .empty {
@@ -1706,4 +1719,97 @@ button.preset.active {
   opacity: 0.75;
   text-decoration: line-through;
   text-decoration-thickness: 1.5px;
+}
+
+/* Timeline rail (Google-Fotos style) on the right edge of the grid */
+.timeline {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 52px;
+  z-index: 2;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.timeline.active {
+  cursor: pointer;
+}
+
+.tl-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.tl-year {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-50%);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.tl-dot {
+  position: absolute;
+  right: 20px;
+  width: 4px;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  pointer-events: none;
+}
+
+.timeline:not(:hover):not(.dragging) .tl-dot {
+  opacity: 0.6;
+}
+
+.tl-thumb,
+.tl-hover {
+  position: absolute;
+  right: 4px;
+  height: 0;
+  pointer-events: none;
+}
+
+.tl-thumb {
+  width: 40px;
+  border-top: 2px solid var(--accent);
+  margin-top: -1px;
+  border-radius: 1px;
+}
+
+.tl-hover {
+  width: 44px;
+  border-top: 1px solid var(--text);
+  opacity: 0.85;
+}
+
+.tl-label {
+  position: absolute;
+  right: calc(100% + 6px);
+  top: 0;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+  font-weight: 600;
+  animation: tl-in 0.1s ease-out;
+}
+
+@keyframes tl-in {
+  from {
+    opacity: 0;
+  }
 }

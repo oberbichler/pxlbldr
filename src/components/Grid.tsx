@@ -6,9 +6,13 @@ import { gridMetrics } from "../lib/grid";
 import { thumbUrl } from "../api";
 import { checkState, tileClickAction } from "../lib/selection";
 import { Check } from "./Check";
+import { Timeline } from "./Timeline";
+import { monthOffsets } from "../lib/timeline";
 
 const GAP = 4;
 const PAD = 12;
+/** Right padding: room for the timeline rail. */
+const PAD_RIGHT = 56;
 const MONTH_H = 44;
 const DAY_H = 40;
 
@@ -37,7 +41,7 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const update = () => setWidth(el.clientWidth - 2 * PAD);
+    const update = () => setWidth(el.clientWidth - PAD - PAD_RIGHT);
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
@@ -47,13 +51,16 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
   const { perRow, tile } = gridMetrics(width, zoom, GAP);
   const rows = useMemo(() => buildRows(entries, perRow), [entries, perRow]);
 
+  const sizeOf = (i: number) => {
+    const r = rows[i];
+    return r.kind === "month" ? MONTH_H : r.kind === "day" ? DAY_H : tile + GAP;
+  };
+  const months = useMemo(() => monthOffsets(rows, sizeOf, PAD), [rows, tile]);
+
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (i) => {
-      const r = rows[i];
-      return r.kind === "month" ? MONTH_H : r.kind === "day" ? DAY_H : tile + GAP;
-    },
+    estimateSize: sizeOf,
     overscan: 6,
     paddingStart: PAD,
     paddingEnd: PAD,
@@ -63,52 +70,55 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
   useEffect(() => virtualizer.measure(), [virtualizer, rows, tile]);
 
   return (
-    <div className={selected.size > 0 ? "grid-scroll selecting" : "grid-scroll"} ref={scrollRef}>
-      {entries.length === 0 && <p className="empty">Keine Elemente für diesen Filter.</p>}
-      <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
-        {virtualizer.getVirtualItems().map((v) => {
-          const row = rows[v.index];
-          const style = {
-            position: "absolute" as const, top: 0, left: PAD, right: PAD,
-            height: v.size, transform: `translateY(${v.start}px)`,
-          };
-          if (row.kind === "month") {
-            return <h2 key={v.key} className="month" style={style}>{row.label}</h2>;
-          }
-          if (row.kind === "day") {
-            const state = checkState(selected, row.entryIds);
+    <div className="grid-wrap">
+      <div className={selected.size > 0 ? "grid-scroll selecting" : "grid-scroll"} ref={scrollRef}>
+        {entries.length === 0 && <p className="empty">Keine Elemente für diesen Filter.</p>}
+        <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+          {virtualizer.getVirtualItems().map((v) => {
+            const row = rows[v.index];
+            const style = {
+              position: "absolute" as const, top: 0, left: PAD, right: PAD_RIGHT,
+              height: v.size, transform: `translateY(${v.start}px)`,
+            };
+            if (row.kind === "month") {
+              return <h2 key={v.key} className="month" style={style}>{row.label}</h2>;
+            }
+            if (row.kind === "day") {
+              const state = checkState(selected, row.entryIds);
+              return (
+                <div key={v.key} className={`day day-${state}`} style={style}>
+                  <button
+                    type="button"
+                    className="day-toggle"
+                    aria-pressed={state === "on" ? true : state === "partial" ? "mixed" : false}
+                    title={state === "on" ? "Tag abwählen" : "Ganzen Tag auswählen"}
+                    onClick={() => onToggleDay(row.entryIds)}
+                  >
+                    <Check state={state} />
+                    <span>{row.label}</span>
+                  </button>
+                  <span className="day-count">{row.entryIds.length}</span>
+                </div>
+              );
+            }
             return (
-              <div key={v.key} className={`day day-${state}`} style={style}>
-                <button
-                  type="button"
-                  className="day-toggle"
-                  aria-pressed={state === "on" ? true : state === "partial" ? "mixed" : false}
-                  title={state === "on" ? "Tag abwählen" : "Ganzen Tag auswählen"}
-                  onClick={() => onToggleDay(row.entryIds)}
-                >
-                  <Check state={state} />
-                  <span>{row.label}</span>
-                </button>
-                <span className="day-count">{row.entryIds.length}</span>
+              <div key={v.key} className="tiles" style={{ ...style, gap: GAP }}>
+                {row.entryIds.map((id) => {
+                  const e = byId.get(id);
+                  return e ? (
+                    <Tile
+                      key={id} serial={serial} entry={e} size={tile}
+                      selected={selected.has(id)} exported={exported.has(id)}
+                      onClick={onTileClick} onOpen={onOpen}
+                    />
+                  ) : null;
+                })}
               </div>
             );
-          }
-          return (
-            <div key={v.key} className="tiles" style={{ ...style, gap: GAP }}>
-              {row.entryIds.map((id) => {
-                const e = byId.get(id);
-                return e ? (
-                  <Tile
-                    key={id} serial={serial} entry={e} size={tile}
-                    selected={selected.has(id)} exported={exported.has(id)}
-                    onClick={onTileClick} onOpen={onOpen}
-                  />
-                ) : null;
-              })}
-            </div>
-          );
-        })}
+          })}
+        </div>
       </div>
+      <Timeline scrollRef={scrollRef} months={months} totalSize={virtualizer.getTotalSize()} />
     </div>
   );
 }

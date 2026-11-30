@@ -23,14 +23,14 @@ describe("buildRows", () => {
     ];
     const rows = buildRows(entries, 4);
     expect(rows).toEqual([
-      { kind: "month", label: "November 2026" },
+      { kind: "month", month: "2026-11", label: "November 2026" },
       { kind: "day", day: "2026-11-28", label: "Sa., 28. Nov.", entryIds: [1, 2, 3, 4, 5, 6, 7, 8, 9] },
       { kind: "tiles", day: "2026-11-28", entryIds: [1, 2, 3, 4] },
       { kind: "tiles", day: "2026-11-28", entryIds: [5, 6, 7, 8] },
       { kind: "tiles", day: "2026-11-28", entryIds: [9] },
       { kind: "day", day: "2026-11-27", label: "Fr., 27. Nov.", entryIds: [10] },
       { kind: "tiles", day: "2026-11-27", entryIds: [10] },
-      { kind: "month", label: "Oktober 2026" },
+      { kind: "month", month: "2026-10", label: "Oktober 2026" },
       { kind: "day", day: "2026-10-31", label: "Sa., 31. Okt.", entryIds: [11] },
       { kind: "tiles", day: "2026-10-31", entryIds: [11] },
     ]);
