@@ -23,6 +23,8 @@ import { Sidebar } from "./components/Sidebar";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { ExportFlow, type ExportMode } from "./components/ExportFlow";
 import { TrashFlow } from "./components/TrashFlow";
+import { SettingsDialog } from "./components/SettingsDialog";
+import { pickSamples } from "./lib/template";
 
 /** `scoped`: started from the detail view for explicit entries (not the grid selection). */
 type Flow =
@@ -73,6 +75,7 @@ export default function App() {
   const [exportDirs, setExportDirs] = useState<ReadonlyMap<string, ReadonlyMap<number, string>>>(() => new Map());
   const [viewerId, setViewerId] = useState<number | null>(null);
   const [flow, setFlow] = useState<Flow | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   // Library load when a phone becomes live (first connect, switch, reconnect) or on reload; stale
   // responses are ignored. A disconnect keeps the library, selection and viewer as they are; the
@@ -142,8 +145,13 @@ export default function App() {
   const selectedSize = useMemo(() => selectedEntries.reduce((n, e) => n + e.totalSize, 0), [selectedEntries]);
 
   // Stable callbacks for memoized tiles; read current state through a ref.
-  const live = useRef({ selected, anchor, order, viewerId, flow, selectedEntries, visible });
-  live.current = { selected, anchor, order, viewerId, flow, selectedEntries, visible };
+  // Examples in the settings: the selection, else one entry per source (stable while open).
+  const templateSamples = useMemo(
+    () => (settingsOpen ? pickSamples(selectedEntries, library?.entries ?? []) : []),
+    [settingsOpen],
+  );
+  const live = useRef({ selected, anchor, order, viewerId, flow, selectedEntries, visible, settingsOpen });
+  live.current = { selected, anchor, order, viewerId, flow, selectedEntries, visible, settingsOpen };
 
   const onTileClick = useCallback((id: number, mods: ClickMods) => {
     const { selected, order, anchor } = live.current;
@@ -171,8 +179,8 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      const { flow, viewerId, selected, anchor, order } = live.current;
-      if (flow) return; // dialogs handle their own keys
+      const { flow, viewerId, selected, anchor, order, settingsOpen } = live.current;
+      if (flow || settingsOpen) return; // dialogs handle their own keys
       if (viewerId !== null) return; // the detail view handles its own keys
       if (isTextEntry(ev.target)) return;
       if (ev.key === "a" && (ev.metaKey || ev.ctrlKey)) {
@@ -185,6 +193,20 @@ export default function App() {
         ev.preventDefault();
         const target = anchor !== null && selected.has(anchor) ? anchor : order.find((id) => selected.has(id));
         if (target !== undefined) setViewerId(target);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // ⌘, opens the settings (not while an export/trash dialog or the detail view is open).
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const { flow, viewerId } = live.current;
+      // Not over the detail view, which handles its own keys.
+      if (ev.key === "," && ev.metaKey && !flow && viewerId === null) {
+        ev.preventDefault();
+        setSettingsOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -262,11 +284,16 @@ export default function App() {
     </div>
   );
 
+  const settings = settingsOpen && (
+    <SettingsDialog samples={templateSamples} onClose={() => setSettingsOpen(false)} />
+  );
+
   if (view.screen !== "library") {
     return (
       <div className="app">
         {errorBanner}
         <ConnectScreen view={view} onPick={switchTo} onPickAdb={pickAdb} onRetry={refreshDevices} />
+        {settings}
       </div>
     );
   }
@@ -283,6 +310,7 @@ export default function App() {
         busy={flow !== null || !readySerial || loading}
         onCopy={() => startFlow("copy")} onTake={() => startFlow("take")} onTrash={() => startFlow("trash")}
         onReload={() => setReloadKey((k) => k + 1)}
+        onSettings={() => setSettingsOpen(true)}
         onClearSelection={() => { setSelected(new Set()); setAnchor(null); }}
       />
       {view.banner && (
@@ -363,6 +391,7 @@ export default function App() {
           onError={setError} onClose={closeFlow}
         />
       )}
+      {settings}
     </div>
   );
 }

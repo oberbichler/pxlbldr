@@ -10,6 +10,7 @@ import {
 } from "../lib/format";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ProgressPanel } from "./ProgressPanel";
+import { loadTemplate } from "../lib/template";
 import { TrashResult } from "./TrashResult";
 
 export type ExportMode = "copy" | "take";
@@ -105,7 +106,7 @@ export function ExportFlow({ mode, serial, entries, onExported, onError, onClose
           }),
         );
         setStep({ kind: "running" });
-        const id = await startExport(serial, entries.map((e) => e.id), dir);
+        const id = await startExport(serial, entries.map((e) => e.id), dir, loadTemplate());
         exportIdRef.current = id;
         const early = earlyDone.find((s) => s.exportId === id);
         earlyDone = [];

@@ -27,6 +27,7 @@ pub fn run() {
             commands::list_devices,
             commands::load_library,
             commands::start_export,
+            commands::template_preview,
             commands::cancel_export,
             commands::trash_export,
             commands::trash_entries,
