@@ -2,7 +2,7 @@ import type { Entry } from "../types";
 import { sourceGroup } from "./sources";
 
 export type Row =
-  | { kind: "month"; label: string }
+  | { kind: "month"; month: string; label: string }
   | { kind: "day"; day: string; label: string; entryIds: number[] }
   | { kind: "tiles"; day: string; entryIds: number[] };
 
@@ -28,7 +28,7 @@ export function buildRows(entries: Entry[], perRow: number): Row[] {
     const date = parseDay(day);
     const month = day.slice(0, 7);
     if (month !== lastMonth) {
-      rows.push({ kind: "month", label: monthFmt.format(date) });
+      rows.push({ kind: "month", month, label: monthFmt.format(date) });
       lastMonth = month;
     }
     rows.push({ kind: "day", day, label: dayFmt.format(date), entryIds: ids });

@@ -100,6 +100,8 @@ PXLBLDR_SERIAL=<seriennummer> cargo test --test adb_smoke usb_smoke_then_server_
    Screenshots, Downloads, Bearbeitet …); jede Quelle ist einzeln an/aus, **Alle** / **Keine** schalten alle um.
    Unten steht, wie viele Elemente sichtbar sind. Die Einstellungen bleiben gespeichert; neue Quellen sind
    zunächst eingeschaltet. Der Schieberegler ändert die Kachelgröße, **Neu laden** liest die Mediathek neu ein.
+   Die **Zeitleiste** am rechten Rand zeigt Jahre und Monate; Überfahren zeigt den Monat an der Stelle,
+   Klicken oder Ziehen springt dorthin.
    Aktionen wirken nur auf sichtbare (gefilterte) Elemente; ausgeblendete Elemente werden abgewählt.
 2. **Auswählen** (wie in Google Fotos): Der runde **Haken** oben links auf jeder Kachel wählt sie aus bzw.
    wieder ab, **Shift+Klick** auf den Haken fügt den Bereich seit dem letzten Klick hinzu. Ein **Klick** auf
