@@ -23,17 +23,21 @@ interface Props {
   photos: boolean;
   videos: boolean;
   disabledSources: ReadonlySet<string>;
+  disabledYears: ReadonlySet<string>;
   onPhotos: (on: boolean) => void;
   onVideos: (on: boolean) => void;
   onDisabledSources: (off: Set<string>) => void;
+  onDisabledYears: (off: Set<string>) => void;
 }
 
 /** Left sidebar: media type and source toggles (each independently on/off). */
 export function Sidebar(p: Props) {
   // Each count shows how many entries the toggle stands for under the other filter.
-  const { media, sources } = useMemo(
-    () => facetCounts(p.entries, p.photos, p.videos, p.disabledSources),
-    [p.entries, p.photos, p.videos, p.disabledSources],
+  const { media, sources, years } = useMemo(
+    () => facetCounts(p.entries, {
+      photos: p.photos, videos: p.videos, disabledSources: p.disabledSources, disabledYears: p.disabledYears,
+    }),
+    [p.entries, p.photos, p.videos, p.disabledSources, p.disabledYears],
   );
 
   const toggleSource = (name: string) => {
@@ -44,6 +48,14 @@ export function Sidebar(p: Props) {
   };
   const allOn = sources.every((s) => !p.disabledSources.has(s.name));
   const allOff = sources.every((s) => p.disabledSources.has(s.name));
+  const toggleYear = (year: string) => {
+    const next = new Set(p.disabledYears);
+    if (next.has(year)) next.delete(year);
+    else next.add(year);
+    p.onDisabledYears(next);
+  };
+  const yearsAllOn = years.every((y) => !p.disabledYears.has(y.year));
+  const yearsAllOff = years.every((y) => p.disabledYears.has(y.year));
 
   return (
     <nav className="sidebar" aria-label="Filter" style={{ width: p.width }}>
@@ -76,6 +88,28 @@ export function Sidebar(p: Props) {
             <Toggle
               key={s.name} label={s.name} count={s.count}
               on={!p.disabledSources.has(s.name)} onClick={() => toggleSource(s.name)}
+            />
+          ))}
+        </section>
+        <section>
+          <h3 className="sidebar-head">
+            <span>Jahre</span>
+            <span className="sidebar-links">
+              <button type="button" className="link" disabled={yearsAllOn} onClick={() => p.onDisabledYears(new Set())}>
+                Alle
+              </button>
+              <button
+                type="button" className="link" disabled={yearsAllOff}
+                onClick={() => p.onDisabledYears(new Set([...p.disabledYears, ...years.map((y) => y.year)]))}
+              >
+                Keine
+              </button>
+            </span>
+          </h3>
+          {years.map((y) => (
+            <Toggle
+              key={y.year} label={y.year} count={y.count}
+              on={!p.disabledYears.has(y.year)} onClick={() => toggleYear(y.year)}
             />
           ))}
         </section>

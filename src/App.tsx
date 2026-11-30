@@ -61,6 +61,7 @@ export default function App() {
   const [prefs, setPrefs] = useState(loadPrefs);
   useEffect(() => savePrefs(prefs), [prefs]);
   const disabledSources = useMemo(() => new Set(prefs.disabledSources), [prefs.disabledSources]);
+  const disabledYears = useMemo(() => new Set(prefs.disabledYears), [prefs.disabledYears]);
   const [zoom, setZoom] = useState(160);
 
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
@@ -117,8 +118,8 @@ export default function App() {
   const entries = library?.entries ?? EMPTY;
   const byId = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries]);
   const visible = useMemo(
-    () => filterEntries(entries, { photos: prefs.photos, videos: prefs.videos, disabledSources }),
-    [entries, prefs.photos, prefs.videos, disabledSources],
+    () => filterEntries(entries, { photos: prefs.photos, videos: prefs.videos, disabledSources, disabledYears }),
+    [entries, prefs.photos, prefs.videos, disabledSources, disabledYears],
   );
   const order = useMemo(() => visible.map((e) => e.id), [visible]);
 
@@ -347,6 +348,8 @@ export default function App() {
               switchLocked={flow !== null} onSwitch={switchTo} indicator={ind}
               entries={entries} visibleCount={visible.length}
               photos={prefs.photos} videos={prefs.videos} disabledSources={disabledSources}
+              disabledYears={disabledYears}
+              onDisabledYears={(off) => setPrefs((p) => ({ ...p, disabledYears: [...off].sort() }))}
               onPhotos={(photos) => setPrefs((p) => ({ ...p, photos }))}
               onVideos={(videos) => setPrefs((p) => ({ ...p, videos }))}
               onDisabledSources={(off) => setPrefs((p) => ({ ...p, disabledSources: [...off].sort() }))}

@@ -8,9 +8,13 @@ describe("parsePrefs", () => {
     expect(parsePrefs("42")).toEqual(DEFAULT_PREFS);
   });
   it("round-trips and drops bad fields", () => {
-    const p = { photos: false, videos: true, disabledSources: ["Kamera"], sidebarOpen: false, sidebarWidth: 312 };
+    const p = {
+      photos: false, videos: true, disabledSources: ["Kamera"], disabledYears: ["2024"], sidebarOpen: false,
+      sidebarWidth: 312,
+    };
     expect(parsePrefs(JSON.stringify(p))).toEqual(p);
     expect(parsePrefs('{"photos":"no","disabledSources":["A",3]}')).toEqual({ ...DEFAULT_PREFS, disabledSources: ["A"] });
+    expect(parsePrefs('{"disabledYears":["2023","x",2022,"20255"]}').disabledYears).toEqual(["2023"]);
   });
 });
 

@@ -58,18 +58,28 @@ describe("sourceCounts / mediaCounts", () => {
 });
 
 describe("facetCounts", () => {
-  const list = [e(1, "DCIM/Camera/"), e(2, "DCIM/Camera/", "video"), e(3, "Download/"), e(4, "Download/", "video")];
-  it("equals the totals without filters", () => {
-    expect(facetCounts(list, true, true, new Set())).toEqual({
+  const y = (x: Entry, day: string): Entry => ({ ...x, day });
+  const list = [
+    y(e(1, "DCIM/Camera/"), "2026-01-02"), y(e(2, "DCIM/Camera/", "video"), "2025-05-05"),
+    y(e(3, "Download/"), "2026-03-03"), y(e(4, "Download/", "video"), "2024-12-31"),
+  ];
+  const none = { photos: true, videos: true, disabledSources: new Set<string>(), disabledYears: new Set<string>() };
+  it("equals the totals without filters; years newest first", () => {
+    expect(facetCounts(list, none)).toEqual({
       media: { photos: 2, videos: 2 },
       sources: [{ name: "Downloads", count: 2 }, { name: "Kamera", count: 2 }],
+      years: [{ year: "2026", count: 2 }, { year: "2025", count: 1 }, { year: "2024", count: 1 }],
     });
   });
-  it("media counts follow the sources, source counts follow the media types", () => {
-    const r = facetCounts(list, true, false, new Set(["Downloads"]));
+  it("each facet follows the other filters", () => {
+    const r = facetCounts(list, { ...none, videos: false, disabledSources: new Set(["Downloads"]) });
     expect(r.media).toEqual({ photos: 1, videos: 1 });
-    // Rows stay (in total order) even when a filter empties them.
     expect(r.sources).toEqual([{ name: "Downloads", count: 1 }, { name: "Kamera", count: 1 }]);
-    expect(facetCounts(list, false, false, new Set()).sources.map((s) => s.count)).toEqual([0, 0]);
+    // Rows stay (in total order) even when a filter empties them.
+    expect(r.years).toEqual([{ year: "2026", count: 1 }, { year: "2025", count: 0 }, { year: "2024", count: 0 }]);
+    const r2 = facetCounts(list, { ...none, disabledYears: new Set(["2026"]) });
+    expect(r2.media).toEqual({ photos: 0, videos: 2 });
+    expect(r2.sources).toEqual([{ name: "Downloads", count: 1 }, { name: "Kamera", count: 1 }]);
+    expect(r2.years[0]).toEqual({ year: "2026", count: 2 });
   });
 });

@@ -44,11 +44,19 @@ export interface MediaFilter {
   videos: boolean;
   /** Source group names (see `sourceGroup`) whose entries are hidden. */
   disabledSources: ReadonlySet<string>;
+  /** Years (`YYYY`) whose entries are hidden. */
+  disabledYears: ReadonlySet<string>;
 }
+
+/** Year of an entry (local capture day), `YYYY`. */
+export const entryYear = (e: Entry): string => e.day.slice(0, 4);
 
 /** Entries visible under the sidebar toggles (screenshots count as photos). */
 export function filterEntries(entries: Entry[], f: MediaFilter): Entry[] {
   return entries.filter(
-    (e) => (e.kind === "video" ? f.videos : f.photos) && !f.disabledSources.has(sourceGroup(e.relDir)),
+    (e) =>
+      (e.kind === "video" ? f.videos : f.photos) &&
+      !f.disabledSources.has(sourceGroup(e.relDir)) &&
+      !f.disabledYears.has(entryYear(e)),
   );
 }

@@ -49,19 +49,24 @@ describe("filterEntries", () => {
   const none = new Set<string>();
   const ids = (x: Entry[]) => x.map((v) => v.id);
   it("everything on keeps everything", () => {
-    expect(ids(filterEntries(list, { photos: true, videos: true, disabledSources: none }))).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(ids(filterEntries(list, { photos: true, videos: true, disabledSources: none, disabledYears: none }))).toEqual([1, 2, 3, 4, 5, 6]);
   });
   it("media toggles (screenshots are photos)", () => {
-    expect(ids(filterEntries(list, { photos: false, videos: true, disabledSources: none }))).toEqual([2, 6]);
-    expect(ids(filterEntries(list, { photos: true, videos: false, disabledSources: none }))).toEqual([1, 3, 4, 5]);
-    expect(filterEntries(list, { photos: false, videos: false, disabledSources: none })).toEqual([]);
+    expect(ids(filterEntries(list, { photos: false, videos: true, disabledSources: none, disabledYears: none }))).toEqual([2, 6]);
+    expect(ids(filterEntries(list, { photos: true, videos: false, disabledSources: none, disabledYears: none }))).toEqual([1, 3, 4, 5]);
+    expect(filterEntries(list, { photos: false, videos: false, disabledSources: none, disabledYears: none })).toEqual([]);
   });
   it("disabled sources are hidden", () => {
     const off = new Set(["Kamera", "WhatsApp Bilder"]);
-    expect(ids(filterEntries(list, { photos: true, videos: true, disabledSources: off }))).toEqual([3, 5, 6]);
+    expect(ids(filterEntries(list, { photos: true, videos: true, disabledSources: off, disabledYears: none }))).toEqual([3, 5, 6]);
+  });
+  it("disabled years are hidden", () => {
+    const mixed = [e(1, "2026-01-01"), e(2, "2025-12-31"), e(3, "2024-06-01")];
+    const f = { photos: true, videos: true, disabledSources: none, disabledYears: new Set(["2025"]) };
+    expect(ids(filterEntries(mixed, f))).toEqual([1, 3]);
   });
   it("combines media and sources", () => {
     const off = new Set(["Kamera"]);
-    expect(ids(filterEntries(list, { photos: false, videos: true, disabledSources: off }))).toEqual([6]);
+    expect(ids(filterEntries(list, { photos: false, videos: true, disabledSources: off, disabledYears: none }))).toEqual([6]);
   });
 });

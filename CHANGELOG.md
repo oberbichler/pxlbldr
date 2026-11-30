@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Jahresfilter** in der Seitenleiste: jedes Jahr einzeln ein-/ausblendbar, mit Anzahl; die Zähler
+  berücksichtigen die anderen Filter.
+
 ## 0.4.0
 
 - **Zeitleiste** am rechten Rand der Übersicht (wie bei Google Fotos): Jahre und Monate an ihrer

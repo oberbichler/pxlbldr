@@ -4,6 +4,8 @@ export interface Prefs {
   photos: boolean;
   videos: boolean;
   disabledSources: string[];
+  /** Hidden years (`YYYY`); stored as disabled so new years start visible. */
+  disabledYears: string[];
   sidebarOpen: boolean;
   /** Sidebar width in px (drag handle). */
   sidebarWidth: number;
@@ -16,6 +18,7 @@ export const DEFAULT_PREFS: Prefs = {
   photos: true,
   videos: true,
   disabledSources: [],
+  disabledYears: [],
   sidebarOpen: true,
   sidebarWidth: 230,
 };
@@ -46,6 +49,9 @@ export function parsePrefs(raw: string | null): Prefs {
         : DEFAULT_PREFS.sidebarWidth,
     disabledSources: Array.isArray(o.disabledSources)
       ? o.disabledSources.filter((s): s is string => typeof s === "string")
+      : [],
+    disabledYears: Array.isArray(o.disabledYears)
+      ? o.disabledYears.filter((s): s is string => typeof s === "string" && /^\d{4}$/.test(s))
       : [],
   };
 }
