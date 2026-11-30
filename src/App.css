@@ -2833,3 +2833,25 @@ button.zoom-step:disabled {
 .toolbar-row > .zoom {
   margin-right: 8px;
 }
+
+/* Integrated title bar (titleBarStyle Overlay): macOS window buttons live in the top app bar */
+.toolbar {
+  min-height: 56px;
+  padding: 8px 16px 8px 88px;
+  justify-content: center;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.selbar {
+  padding-left: 88px;
+}
+
+.titlebar-drag {
+  flex: none;
+  height: 52px;
+}
+
+.viewer-top {
+  padding-left: 88px;
+}

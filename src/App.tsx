@@ -308,6 +308,8 @@ export default function App() {
   if (view.screen !== "library") {
     return (
       <div className="app">
+        {/* Integrated title bar: room for the window buttons and a drag area. */}
+        <div className="titlebar-drag" data-tauri-drag-region />
         {errorBanner}
         <ConnectScreen view={view} onPick={switchTo} onPickAdb={pickAdb} onRetry={refreshDevices} />
         {settings}

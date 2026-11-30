@@ -14,7 +14,15 @@
       {
         "title": "pxlbldr",
         "width": 1280,
-        "height": 800
+        "height": 800,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 20,
+          "y": 28
+        },
+        "minWidth": 900,
+        "minHeight": 560
       }
     ],
     "security": {

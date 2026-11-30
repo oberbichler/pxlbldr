@@ -80,8 +80,10 @@ interface Props {
 export function DeviceBar(p: Props) {
   const noSel = p.selectedCount === 0 || p.busy;
   return (
-    <header className="toolbar">
-      <div className="toolbar-row">
+    // The window has no separate title bar: the macOS window buttons sit in this bar, and its free
+    // space drags the window.
+    <header className="toolbar" data-tauri-drag-region>
+      <div className="toolbar-row" data-tauri-drag-region>
         <button
           type="button" className={p.sidebarOpen ? "icon-button active" : "icon-button"}
           onClick={p.onToggleSidebar} aria-pressed={p.sidebarOpen}
@@ -97,7 +99,7 @@ export function DeviceBar(p: Props) {
         <span className="muted">
           {p.loading ? "Lade Mediathek …" : p.library ? libraryLine(p.library.totalCount, p.library.totalSize) : ""}
         </span>
-        <span className="spacer" />
+        <span className="spacer" data-tauri-drag-region />
         <div className="zoom" title="Zeilenhöhe der Übersicht">
           <button
             type="button" className="zoom-step" aria-label="Kleiner"
