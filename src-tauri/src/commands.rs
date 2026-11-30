@@ -12,10 +12,11 @@ use crate::details::{DETAILS_HEAD_BYTES, MediaDetails, details_from_head};
 use crate::device::{AnyDevice, Backend, Device, DeviceError, DeviceInfo, DeviceState, RawMedia};
 use crate::export::plan::{create_export_dir, plan_targets};
 use crate::export::run::{ExportReport, FileOutcome, run_export};
-use crate::media::{Entry, build_entries, local_day};
+use crate::export::template::{self, Sample, TokenGroup};
+use crate::media::{Entry, build_entries, local_datetime, local_ms};
 use crate::thumbs::{ThumbService, image_response, not_found, parse_thumb_uri};
 use crate::trash::{TrashProgress, TrashReport, trash_items, trash_verified};
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDateTime};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -433,7 +434,9 @@ pub async fn start_export(
     serial: String,
     entry_ids: Vec<u64>,
     parent_dir: String,
+    template: String,
 ) -> Result<String, String> {
+    template::validate(&template).map_err(|e| format!("Ungültige Export-Vorlage: {e}"))?;
     let session = state.session_for(&serial)?;
     let parent = PathBuf::from(&parent_dir);
     if !parent.is_absolute() || !parent.is_dir() {
@@ -441,11 +444,12 @@ pub async fn start_export(
     }
     let entries = select_entries(&session.entries, &entry_ids)?;
     let items = member_items(&session.items, &member_ids(&entries))?;
-    let with_days: Vec<(RawMedia, NaiveDate)> = items
+    let with_times: Vec<(RawMedia, NaiveDateTime)> = items
         .iter()
-        .map(|m| (m.clone(), local_day(m, &Local)))
+        .map(|m| (m.clone(), local_datetime(m, &Local)))
         .collect();
-    let plan = plan_targets(&with_days);
+    let plan = plan_targets(&with_times, &template)
+        .map_err(|e| format!("Ungültige Export-Vorlage: {e}"))?;
     let cancel = Arc::new(AtomicBool::new(false));
 
     let (export_id, export_dir) = {
@@ -498,6 +502,105 @@ pub async fn start_export(
         let _ = app.emit(EVENT_DONE, &summary);
     });
     Ok(export_id)
+}
+
+/// One file to preview a template with (fields of a library entry).
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateSample {
+    pub name: String,
+    pub rel_dir: String,
+    pub mime: String,
+    pub sort_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenExample {
+    pub token: char,
+    pub label: &'static str,
+    pub hint: Option<&'static str>,
+    pub group: TokenGroup,
+    pub example: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplatePreview {
+    /// Template error (German sentence); `paths` is empty then.
+    pub error: Option<String>,
+    /// Relative target path per sample (without the export folder).
+    pub paths: Vec<String>,
+    /// All placeholders with their value for the first sample.
+    pub tokens: Vec<TokenExample>,
+    pub default_template: &'static str,
+}
+
+/// A typical Pixel camera photo, taken at the time its name says (in `tz`).
+fn fallback_sample<Tz: chrono::TimeZone>(tz: &Tz) -> TemplateSample {
+    TemplateSample {
+        name: "PXL_20261129_143205123.jpg".into(),
+        rel_dir: "DCIM/Camera/".into(),
+        mime: "image/jpeg".into(),
+        sort_ms: tz
+            .with_ymd_and_hms(2026, 11, 29, 14, 32, 5)
+            .single()
+            .map_or(0, |d| d.timestamp_millis()),
+    }
+}
+
+/// Renders `template` for up to a few samples (the UI passes library entries; none ⇒ a typical
+/// Pixel camera photo). Pure: never touches the phone or the disk.
+#[tauri::command]
+pub fn template_preview(template: String, samples: Vec<TemplateSample>) -> TemplatePreview {
+    template_preview_in(&template, samples, &Local)
+}
+
+fn template_preview_in<Tz: chrono::TimeZone>(
+    template: &str,
+    mut samples: Vec<TemplateSample>,
+    tz: &Tz,
+) -> TemplatePreview {
+    samples.truncate(5);
+    if samples.is_empty() {
+        samples.push(fallback_sample(tz));
+    }
+    fn as_sample<'a, Tz: chrono::TimeZone>(s: &'a TemplateSample, tz: &Tz) -> Sample<'a> {
+        Sample {
+            when: local_ms(s.sort_ms, tz),
+            name: &s.name,
+            rel_dir: &s.rel_dir,
+            mime: &s.mime,
+        }
+    }
+    let first = as_sample(&samples[0], tz);
+    let tokens = template::TOKENS
+        .iter()
+        .map(|t| TokenExample {
+            token: t.token,
+            label: t.label,
+            hint: t.hint,
+            group: t.group,
+            example: template::token_value(t.token, &first).unwrap_or_default(),
+        })
+        .collect();
+    let (error, paths) = match template::validate(template) {
+        Err(e) => (Some(e), Vec::new()),
+        Ok(()) => (
+            None,
+            samples
+                .iter()
+                .filter_map(|s| template::render(template, &as_sample(s, tz)).ok())
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        ),
+    };
+    TemplatePreview {
+        error,
+        paths,
+        tokens,
+        default_template: template::DEFAULT_TEMPLATE,
+    }
 }
 
 #[tauri::command]
@@ -1012,8 +1115,15 @@ mod tests {
         let (entries, items) = library(d).await;
         let sel = select_entries(&entries, ids).unwrap();
         let members = member_items(&items, &member_ids(&sel)).unwrap();
-        let day = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
-        let plan = plan_targets(&members.into_iter().map(|m| (m, day)).collect::<Vec<_>>());
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 29)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let plan = plan_targets(
+            &members.into_iter().map(|m| (m, day)).collect::<Vec<_>>(),
+            template::DEFAULT_TEMPLATE,
+        )
+        .unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let dir = create_export_dir(tmp.path(), Utc::now().naive_utc()).unwrap();
         let report = run_export(d, plan, &dir, cancel, on_progress).await;
@@ -1160,5 +1270,45 @@ mod tests {
         drop(g);
         // No trash running: cancel is a harmless no-op.
         st.cancel_trash();
+    }
+
+    fn sample(name: &str, ms: i64) -> TemplateSample {
+        TemplateSample {
+            name: name.into(),
+            rel_dir: "DCIM/Camera/".into(),
+            mime: "image/jpeg".into(),
+            sort_ms: ms,
+        }
+    }
+
+    #[test]
+    fn template_preview_renders_samples_and_token_examples() {
+        // 2023-11-14 22:13:20 UTC
+        let p = template_preview_in("%Y/%B/%N", vec![sample("A.jpg", 1_700_000_000_000)], &Utc);
+        assert_eq!(p.error, None);
+        assert_eq!(p.paths, ["2023/November/A.jpg"]);
+        let ex = |c| {
+            p.tokens
+                .iter()
+                .find(|t| t.token == c)
+                .unwrap()
+                .example
+                .clone()
+        };
+        assert_eq!(ex('H'), "22");
+        assert_eq!(ex('Q'), "Kamera");
+        assert_eq!(p.default_template, template::DEFAULT_TEMPLATE);
+    }
+
+    #[test]
+    fn template_preview_without_samples_and_with_error() {
+        let p = template_preview_in("%Y-%m-%d %H.%M.%S/%N", vec![], &Utc);
+        assert_eq!(p.paths, ["2026-11-29 14.32.05/PXL_20261129_143205123.jpg"]);
+        let p = template_preview_in("%Y/%x", vec![sample("A.jpg", 0)], &Utc);
+        assert!(p.error.unwrap().contains("%x"));
+        assert!(p.paths.is_empty());
+        assert_eq!(p.tokens.len(), template::TOKENS.len());
+        let many = (0..9).map(|i| sample(&format!("{i}.jpg"), 0)).collect();
+        assert_eq!(template_preview_in("%N", many, &Utc).paths.len(), 5);
     }
 }

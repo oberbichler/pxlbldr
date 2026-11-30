@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- **Einstellungen** (Zahnrad oben rechts oder ⌘,) mit einer **Vorlage für Ordner und Dateinamen** beim
+  Export, z. B. `%Y/%Y-%m-%d/%N` oder `%Q/%Y/%B/%N`: Platzhalter für Aufnahmedatum, Originalname,
+  Quelle und Art, mit Live-Vorschau echter Zielpfade, Tooltips zu jedem Platzhalter und fertigen
+  Vorlagen. Standard bleibt die bisherige Struktur `JJJJ/JJJJ-MM-TT/Name`.
+
 ## 0.1.0
 
 Erste Version.

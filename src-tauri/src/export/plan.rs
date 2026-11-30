@@ -1,5 +1,6 @@
 use crate::device::RawMedia;
-use chrono::{NaiveDate, NaiveDateTime};
+use crate::export::template::{Sample, render};
+use chrono::NaiveDateTime;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -38,26 +39,35 @@ pub(crate) fn split_ext(name: &str) -> (&str, &str) {
     }
 }
 
-pub fn plan_targets(items: &[(RawMedia, NaiveDate)]) -> Vec<PlannedFile> {
+/// Target paths for `items` (each with its local capture time) laid out by `template`.
+/// Collisions (case-insensitive, also across members) get a `_N` suffix before the extension.
+pub fn plan_targets(
+    items: &[(RawMedia, NaiveDateTime)],
+    template: &str,
+) -> Result<Vec<PlannedFile>, String> {
     let mut used: HashSet<String> = HashSet::new();
     items
         .iter()
-        .map(|(m, day)| {
-            let dir = PathBuf::from(day.format("%Y").to_string())
-                .join(day.format("%Y-%m-%d").to_string());
-            let (stem, ext) = split_ext(&m.name);
-            let mut candidate = m.name.clone();
+        .map(|(m, when)| {
+            let rendered = render(template, &Sample::of(m, *when))?;
+            let dir = rendered.parent().map(Path::to_path_buf).unwrap_or_default();
+            let file = rendered
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let (stem, ext) = split_ext(&file);
+            let mut candidate = file.clone();
             let mut n = 0u32;
             while !used.insert(dir.join(&candidate).to_string_lossy().to_lowercase()) {
                 n += 1;
                 candidate = format!("{stem}_{n}{ext}");
             }
-            PlannedFile {
+            Ok(PlannedFile {
                 item_id: m.id,
                 remote_path: m.path.clone(),
                 rel_target: dir.join(candidate),
                 size: m.size,
-            }
+            })
         })
         .collect()
 }
@@ -83,13 +93,21 @@ mod tests {
         }
     }
 
+    use crate::export::template::DEFAULT_TEMPLATE;
+    use chrono::NaiveDate;
+
     fn day() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 11, 29).unwrap()
     }
 
+    fn at(d: NaiveDate) -> NaiveDateTime {
+        d.and_hms_opt(12, 0, 0).unwrap()
+    }
+
     fn targets(items: Vec<RawMedia>) -> Vec<String> {
-        let v: Vec<_> = items.into_iter().map(|m| (m, day())).collect();
-        plan_targets(&v)
+        let v: Vec<_> = items.into_iter().map(|m| (m, at(day()))).collect();
+        plan_targets(&v, DEFAULT_TEMPLATE)
+            .unwrap()
             .into_iter()
             .map(|p| p.rel_target.to_string_lossy().into_owned())
             .collect()
@@ -167,11 +185,42 @@ mod tests {
         let m1 = media(1, "a/", "IMG.jpg");
         let m2 = media(2, "a/", "IMG.jpg");
         let d2 = NaiveDate::from_ymd_opt(2025, 1, 5).unwrap();
-        let p = plan_targets(&[(m1.clone(), day()), (m2, d2)]);
+        let p = plan_targets(&[(m1.clone(), at(day())), (m2, at(d2))], DEFAULT_TEMPLATE).unwrap();
         assert_eq!(p[0].rel_target, PathBuf::from("2026/2026-11-29/IMG.jpg"));
         assert_eq!(p[1].rel_target, PathBuf::from("2025/2025-01-05/IMG.jpg"));
         assert_eq!(p[0].item_id, 1);
         assert_eq!(p[0].remote_path, m1.path);
         assert_eq!(p[0].size, m1.size);
+    }
+
+    #[test]
+    fn custom_template_flat_names_dedup() {
+        let v: Vec<_> = [
+            media(1, "a/", "A.jpg"),
+            media(2, "a/", "B.jpg"),
+            media(3, "a/", "C.mp4"),
+        ]
+        .into_iter()
+        .map(|m| (m, at(day())))
+        .collect();
+        let p = plan_targets(&v, "%Y-%m-%d %H.%M").unwrap();
+        let t: Vec<_> = p
+            .iter()
+            .map(|p| p.rel_target.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            t,
+            [
+                "2026-11-29 12.00.jpg",
+                "2026-11-29 12.00_1.jpg",
+                "2026-11-29 12.00.mp4"
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_template_is_an_error() {
+        let v = vec![(media(1, "a/", "A.jpg"), at(day()))];
+        assert!(plan_targets(&v, "../%N").is_err());
     }
 }

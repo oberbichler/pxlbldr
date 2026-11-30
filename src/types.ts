@@ -106,3 +106,29 @@ export interface MediaDetails {
   /** e.g. `+01:00`. */
   offset: string | null;
 }
+
+/** A library entry as preview input for an export template. */
+export interface TemplateSample {
+  name: string;
+  relDir: string;
+  mime: string;
+  sortMs: number;
+}
+
+export interface TokenExample {
+  /** Placeholder letter, written as `%<token>`. */
+  token: string;
+  label: string;
+  hint: string | null;
+  group: "date" | "file";
+  /** Value for the first sample. */
+  example: string;
+}
+
+/** `template_preview`: rendered paths or the template error, plus all placeholders. */
+export interface TemplatePreview {
+  error: string | null;
+  paths: string[];
+  tokens: TokenExample[];
+  defaultTemplate: string;
+}

@@ -252,7 +252,10 @@ mod tests {
     async fn export(d: &FakeDevice, export_ids: &[u64]) -> Run {
         let items = d.list_media().await.unwrap();
         let entries = build_entries(&items, &Utc);
-        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 29)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
         let chosen: Vec<_> = items
             .iter()
             .filter(|m| export_ids.contains(&m.id))
@@ -262,7 +265,14 @@ mod tests {
         let dir = tmp.path().join("pxlbldr-Export 2026-11-29 14-32");
         std::fs::create_dir(&dir).unwrap();
         let cancel = AtomicBool::new(false);
-        let report = run_export(d, plan_targets(&chosen), &dir, &cancel, |_| {}).await;
+        let report = run_export(
+            d,
+            plan_targets(&chosen, crate::export::template::DEFAULT_TEMPLATE).unwrap(),
+            &dir,
+            &cancel,
+            |_| {},
+        )
+        .await;
         Run {
             entries,
             report,

@@ -73,6 +73,7 @@ interface Props {
   onTake: () => void;
   onTrash: () => void;
   onReload: () => void;
+  onSettings: () => void;
   onClearSelection: () => void;
 }
 
@@ -107,6 +108,15 @@ export function DeviceBar(p: Props) {
           <span aria-hidden>◻</span>
         </label>
         <button onClick={p.onReload} disabled={p.busy || p.loading || !p.connected}>Neu laden</button>
+        <button type="button" className="icon-button" onClick={p.onSettings} title="Einstellungen (⌘,)" aria-label="Einstellungen">
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <path
+              d="M8.6 2.5h2.8l.4 2.1 1.4.8 2-.7 1.4 2.4-1.6 1.4v1.6l1.6 1.4-1.4 2.4-2-.7-1.4.8-.4 2.1H8.6l-.4-2.1-1.4-.8-2 .7-1.4-2.4 1.6-1.4V9.1L3.4 7.7l1.4-2.4 2 .7 1.4-.8z"
+              fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"
+            />
+            <circle cx="10" cy="10" r="2.4" fill="none" stroke="currentColor" strokeWidth="1.4" />
+          </svg>
+        </button>
       </div>
       <div className={p.selectedCount > 0 ? "toolbar-row actions has-selection" : "toolbar-row actions"}>
         {p.selectedCount > 0 ? (

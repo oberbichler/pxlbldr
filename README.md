@@ -135,6 +135,8 @@ PXLBLDR_SERIAL=<seriennummer> cargo test --test adb_smoke usb_smoke_then_server_
    | **Leertaste** | Video: Wiedergabe/Pause · Foto: zurück zur Übersicht |
 4. **Kopieren** exportiert die Auswahl in einen neuen Ordner, ohne etwas am Handy zu ändern.
    Kopierte und geprüfte Elemente bekommen das Abzeichen **„✓ Kopiert"** (nur für diese Sitzung).
+   Wie Ordner und Dateien darin heißen, legt die Vorlage in den **Einstellungen** fest (siehe
+   [Export-Ordner](#export-ordner)).
 5. **Übernehmen & vom Handy löschen** kopiert und prüft die Auswahl und bietet danach an, **nur die in
    diesem Export erfolgreich geprüften** Elemente in den Android-Papierkorb zu verschieben (RAW+JPG nur
    als vollständiges Paar; vorher wird jede Datei auf dem Handy erneut geprüft, ob sie unverändert ist).
@@ -171,6 +173,27 @@ pxlbldr-Export 2026-11-29 14-05/
     └── 2026-11-29/
         └── PXL_20261129_123456789.jpg
 ```
+
+Die Struktur unterhalb von `pxlbldr-Export …` lässt sich in den **Einstellungen** (Zahnrad oder ⌘,)
+als Vorlage festlegen. `/` beginnt einen neuen Ordner, die Dateiendung wird immer angehängt, gleiche
+Namen bekommen `_1`, `_2`, … Standard ist `%Y/%Y-%m-%d/%N` (oben). Platzhalter:
+
+| Platzhalter | Bedeutung | Beispiel |
+|---|---|---|
+| `%Y` / `%y` | Jahr, vier- / zweistellig | `2026` / `26` |
+| `%m` | Monat, zweistellig | `11` |
+| `%B` / `%b` | Monatsname / kurz | `November` / `Nov` |
+| `%d` | Tag im Monat | `29` |
+| `%A` / `%a` | Wochentag / kurz | `Sonntag` / `So` |
+| `%j` | Tag im Jahr | `333` |
+| `%W` | Kalenderwoche (ISO) | `48` |
+| `%H` `%M` `%S` | Stunde, Minute, Sekunde | `14` `32` `05` |
+| `%N` | Originalname ohne Endung | `PXL_20261129_143205123` |
+| `%Q` | Quelle auf dem Handy | `Kamera`, `WhatsApp Bilder` |
+| `%T` | Art | `Foto`, `Video`, `Screenshot` |
+| `%%` | das Zeichen `%` | |
+
+Datum und Uhrzeit sind die Aufnahmezeit in Ortszeit (ersatzweise die Änderungszeit der Datei).
 
 `manifest.jsonl` enthält pro Zeile ein JSON-Objekt mit den Feldern `itemId`, `remotePath`, `relTarget`,
 `sha256`, `size`, `mtimeS` und `verifiedAt`.

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{NaiveDate, TimeZone};
+use chrono::{NaiveDate, NaiveDateTime, TimeZone};
 use serde::Serialize;
 
 use crate::device::RawMedia;
@@ -46,9 +46,19 @@ fn sort_ms(item: &RawMedia) -> i64 {
 }
 
 pub fn local_day<Tz: TimeZone>(item: &RawMedia, tz: &Tz) -> NaiveDate {
-    tz.timestamp_millis_opt(sort_ms(item))
+    local_datetime(item, tz).date()
+}
+
+/// Capture time (falling back to the modification time) as local wall-clock time.
+pub fn local_datetime<Tz: TimeZone>(item: &RawMedia, tz: &Tz) -> NaiveDateTime {
+    local_ms(sort_ms(item), tz)
+}
+
+/// `ms` since the epoch as wall-clock time in `tz` (epoch on overflow).
+pub fn local_ms<Tz: TimeZone>(ms: i64, tz: &Tz) -> NaiveDateTime {
+    tz.timestamp_millis_opt(ms)
         .single()
-        .map(|d| d.date_naive())
+        .map(|d| d.naive_local())
         .unwrap_or_default()
 }
 

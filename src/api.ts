@@ -1,7 +1,9 @@
 // Typed wrappers around the Tauri commands, events and custom protocols.
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { DeviceInfo, ExportSummary, Library, MediaDetails, Progress, TrashProgress, TrashReport } from "./types";
+import type {
+  DeviceInfo, ExportSummary, Library, MediaDetails, Progress, TemplatePreview, TemplateSample, TrashProgress, TrashReport,
+} from "./types";
 
 // All command errors are German strings (rejected promise value).
 
@@ -10,8 +12,12 @@ export const listDevices = () => invoke<DeviceInfo[]>("list_devices");
 export const loadLibrary = (serial: string) => invoke<Library>("load_library", { serial });
 
 /** Resolves with the export id right away; progress/result arrive as events. */
-export const startExport = (serial: string, entryIds: number[], parentDir: string) =>
-  invoke<string>("start_export", { serial, entryIds, parentDir });
+export const startExport = (serial: string, entryIds: number[], parentDir: string, template: string) =>
+  invoke<string>("start_export", { serial, entryIds, parentDir, template });
+
+/** Renders an export template for a few entries (pure; never touches the phone). */
+export const templatePreview = (template: string, samples: TemplateSample[]) =>
+  invoke<TemplatePreview>("template_preview", { template, samples });
 
 export const cancelExport = (exportId: string) => invoke<void>("cancel_export", { exportId });
 
