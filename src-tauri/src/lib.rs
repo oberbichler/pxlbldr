@@ -23,7 +23,13 @@ fn build_menu<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
         &[
             &PredefinedMenuItem::about(app, Some("Über pxlbldr"), None)?,
             &sep()?,
-            &MenuItem::with_id(app, "settings", "Einstellungen …", true, Some("CmdOrCtrl+,"))?,
+            &MenuItem::with_id(
+                app,
+                "settings",
+                "Einstellungen …",
+                true,
+                Some("CmdOrCtrl+,"),
+            )?,
             &sep()?,
             &PredefinedMenuItem::hide(app, Some("pxlbldr ausblenden"))?,
             &PredefinedMenuItem::hide_others(app, Some("Andere ausblenden"))?,
@@ -43,7 +49,13 @@ fn build_menu<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
             &PredefinedMenuItem::cut(app, Some("Ausschneiden"))?,
             &PredefinedMenuItem::copy(app, Some("Kopieren"))?,
             &PredefinedMenuItem::paste(app, Some("Einsetzen"))?,
-            &MenuItem::with_id(app, "select-all", "Alles auswählen", true, Some("CmdOrCtrl+A"))?,
+            &MenuItem::with_id(
+                app,
+                "select-all",
+                "Alles auswählen",
+                true,
+                Some("CmdOrCtrl+A"),
+            )?,
         ],
     )?;
     let window = Submenu::with_items(
