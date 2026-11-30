@@ -15,6 +15,7 @@ const PAD = 12;
 const PAD_RIGHT = 56;
 const MONTH_H = 44;
 const DAY_H = 40;
+const YEAR_H = 64;
 
 export interface ClickMods {
   shift: boolean;
@@ -53,7 +54,7 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
 
   const sizeOf = (i: number) => {
     const r = rows[i];
-    return r.kind === "month" ? MONTH_H : r.kind === "day" ? DAY_H : r.height + GAP;
+    return r.kind === "year" ? YEAR_H : r.kind === "month" ? MONTH_H : r.kind === "day" ? DAY_H : r.height + GAP;
   };
   const months = useMemo(() => monthOffsets(rows, sizeOf, PAD), [rows]);
 
@@ -81,10 +82,25 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
               position: "absolute" as const, top: 0, left: PAD, right: PAD_RIGHT,
               height: v.size, transform: `translateY(${v.start}px)`,
             };
-            if (row.kind === "month") {
-              return <h2 key={v.key} className="month" style={style}>{row.label}</h2>;
-            }
-            if (row.kind === "day") {
+            if (row.kind === "year" || row.kind === "month") {
+            const state = checkState(selected, row.entryIds);
+            const label = row.kind === "year" ? row.year : row.label;
+            const what = row.kind === "year" ? "Jahr" : "Monat";
+            return (
+              <div key={v.key} className={`${row.kind} group group-${state}`} style={style}>
+                <button
+                  type="button" className="group-toggle"
+                  aria-pressed={state === "on" ? true : state === "partial" ? "mixed" : false}
+                  title={state === "on" ? `${what} abwählen` : `Ganzes ${what === "Jahr" ? "Jahr" : "Monat"} auswählen (${row.entryIds.length})`}
+                  onClick={() => onToggleDay(row.entryIds)}
+                >
+                  <Check state={state} />
+                  <h2>{label}</h2>
+                </button>
+              </div>
+            );
+          }
+          if (row.kind === "day") {
               const state = checkState(selected, row.entryIds);
               return (
                 <div key={v.key} className={`day day-${state}`} style={style}>

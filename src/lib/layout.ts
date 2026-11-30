@@ -2,7 +2,8 @@ import type { Entry } from "../types";
 import { sourceGroup } from "./sources";
 
 export type Row =
-  | { kind: "month"; month: string; label: string }
+  | { kind: "year"; year: string; entryIds: number[] }
+  | { kind: "month"; month: string; label: string; entryIds: number[] }
   | { kind: "day"; day: string; label: string; entryIds: number[] }
   /** One justified row: all tiles share `height`; `widths` per tile (px). */
   | { kind: "tiles"; day: string; entryIds: number[]; height: number; widths: number[] };
@@ -63,7 +64,8 @@ export function justify(ratios: number[], width: number, target: number, gap: nu
 export function buildRows(entries: Entry[], width: number, target: number, gap: number): Row[] {
   const rows: Row[] = [];
   let i = 0;
-  let lastMonth = "";
+  let yearRow = null as Extract<Row, { kind: "year" }> | null;
+  let monthRow = null as Extract<Row, { kind: "month" }> | null;
   while (i < entries.length) {
     const day = entries[i].day;
     const group: Entry[] = [];
@@ -71,10 +73,17 @@ export function buildRows(entries: Entry[], width: number, target: number, gap: 
     const ids = group.map((e) => e.id);
     const date = parseDay(day);
     const month = day.slice(0, 7);
-    if (month !== lastMonth) {
-      rows.push({ kind: "month", month, label: monthFmt.format(date) });
-      lastMonth = month;
+    const year = day.slice(0, 4);
+    if (yearRow === null || yearRow.year !== year) {
+      yearRow = { kind: "year", year, entryIds: [] };
+      rows.push(yearRow);
     }
+    if (monthRow === null || monthRow.month !== month) {
+      monthRow = { kind: "month", month, label: monthFmt.format(date), entryIds: [] };
+      rows.push(monthRow);
+    }
+    yearRow.entryIds.push(...ids);
+    monthRow.entryIds.push(...ids);
     rows.push({ kind: "day", day, label: dayFmt.format(date), entryIds: ids });
     for (const r of justify(group.map(aspect), width, target, gap)) {
       rows.push({ kind: "tiles", day, entryIds: ids.slice(r.start, r.start + r.count), height: r.height, widths: r.widths });

@@ -24,14 +24,15 @@ describe("buildRows", () => {
     // Square entries, 412 px = 4 × 100 + 3 gaps: four per row.
     const rows = buildRows(entries, 412, 100, 4);
     expect(rows).toEqual([
-      { kind: "month", month: "2026-11", label: "November 2026" },
+      { kind: "year", year: "2026", entryIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+      { kind: "month", month: "2026-11", label: "November 2026", entryIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
       { kind: "day", day: "2026-11-28", label: "Sa., 28. Nov.", entryIds: [1, 2, 3, 4, 5, 6, 7, 8, 9] },
       { kind: "tiles", day: "2026-11-28", entryIds: [1, 2, 3, 4], height: 100, widths: [100, 100, 100, 100] },
       { kind: "tiles", day: "2026-11-28", entryIds: [5, 6, 7, 8], height: 100, widths: [100, 100, 100, 100] },
       { kind: "tiles", day: "2026-11-28", entryIds: [9], height: 100, widths: [100] },
       { kind: "day", day: "2026-11-27", label: "Fr., 27. Nov.", entryIds: [10] },
       { kind: "tiles", day: "2026-11-27", entryIds: [10], height: 100, widths: [100] },
-      { kind: "month", month: "2026-10", label: "Oktober 2026" },
+      { kind: "month", month: "2026-10", label: "Oktober 2026", entryIds: [11] },
       { kind: "day", day: "2026-10-31", label: "Sa., 31. Okt.", entryIds: [11] },
       { kind: "tiles", day: "2026-10-31", entryIds: [11], height: 100, widths: [100] },
     ]);

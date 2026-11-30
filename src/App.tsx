@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 import type { Entry, Library } from "./types";
 import { loadLibrary, setAdbPath } from "./api";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { entryYear, filterEntries } from "./lib/layout";
 import { clampSidebarWidth, loadPrefs, savePrefs } from "./lib/prefs";
 import { applyClick, deviceChanged, toggleDay } from "./lib/selection";
@@ -207,18 +208,25 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // ⌘, opens the settings (not while an export/trash dialog or the detail view is open).
+  // App menu (native ⌘A / ⌘, would not reach the web view): "Alles auswählen" selects all visible
+  // tiles, or the text of a focused field; "Einstellungen …" opens the settings.
   useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      const { flow, viewerId } = live.current;
-      // Not over the detail view, which handles its own keys.
-      if (ev.key === "," && ev.metaKey && !flow && viewerId === null) {
-        ev.preventDefault();
-        setSettingsOpen(true);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const offs: Promise<UnlistenFn>[] = [
+      listen("menu-select-all", () => {
+        const { modalOpen, viewerId, settingsOpen, order } = live.current;
+        if (isTextEntry(document.activeElement)) {
+          document.execCommand("selectAll");
+          return;
+        }
+        if (modalOpen || settingsOpen || viewerId !== null) return;
+        setSelected(new Set(order));
+      }),
+      listen("menu-settings", () => {
+        const { flow, viewerId } = live.current;
+        if (!flow && viewerId === null) setSettingsOpen(true);
+      }),
+    ];
+    return () => offs.forEach((p) => p.then((off) => off()));
   }, []);
 
   /** Starts a flow for the grid selection, or for `entryIds` (detail view; the viewer stays open). */

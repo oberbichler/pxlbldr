@@ -123,6 +123,7 @@ export function DeviceBar(p: Props) {
         <div className="selbar" role="toolbar" aria-label="Auswahl">
           <button className="selbar-clear" onClick={p.onClearSelection} title="Auswahl aufheben (Esc)" aria-label="Auswahl aufheben">✕</button>
           <span className="selection">{selectionLine(p.selectedCount, p.selectedSize)}</span>
+          <button className="selbar-text" onClick={p.onClearSelection} title="Auswahl aufheben (Esc)">Auswahl aufheben</button>
           <span className="spacer" />
           <button onClick={p.onCopy} disabled={noSel}>Kopieren</button>
           <button className="solid" onClick={p.onTake} disabled={noSel}>Übernehmen &amp; vom Handy löschen</button>

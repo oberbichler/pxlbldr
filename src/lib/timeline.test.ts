@@ -3,13 +3,13 @@ import type { Row } from "./layout";
 import { formatMonth, monthAt, monthOffsets, railScale, railToScroll, scrollToRail, type MonthMark } from "./timeline";
 
 const rows: Row[] = [
-  { kind: "month", month: "2026-11", label: "" },
+  { kind: "month", month: "2026-11", label: "", entryIds: [] },
   { kind: "day", day: "2026-11-29", label: "", entryIds: [1] },
   { kind: "tiles", day: "2026-11-29", entryIds: [1], height: 96, widths: [96] },
-  { kind: "month", month: "2026-10", label: "" },
+  { kind: "month", month: "2026-10", label: "", entryIds: [] },
   { kind: "day", day: "2026-10-01", label: "", entryIds: [2] },
   { kind: "tiles", day: "2026-10-01", entryIds: [2], height: 96, widths: [96] },
-  { kind: "month", month: "2025-12", label: "" },
+  { kind: "month", month: "2025-12", label: "", entryIds: [] },
 ];
 const size = (i: number) => (rows[i].kind === "month" ? 44 : rows[i].kind === "day" ? 40 : 100);
 
