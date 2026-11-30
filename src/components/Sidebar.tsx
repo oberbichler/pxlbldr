@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DeviceInfo, Entry } from "../types";
+import type { DeviceInfo, Entry, Library } from "../types";
 import { deviceLabel, isReady, stateText, type Indicator } from "../lib/connection";
 import { PhoneIcon } from "./ConnectScreen";
 import { facetCounts } from "../lib/sources";
-import { formatCount } from "../lib/format";
+import { pct, storageSplit } from "../lib/storage";
+import { formatBytes, formatCount } from "../lib/format";
 import { Check } from "./Check";
 
 interface Props {
@@ -19,6 +20,8 @@ interface Props {
   indicator: Indicator;
   /** All entries of the library (unfiltered). */
   entries: Entry[];
+  /** Phone storage (`null` when unknown: the bar is hidden). */
+  storage: Library["storage"];
   visibleCount: number;
   photos: boolean;
   videos: boolean;
@@ -63,6 +66,7 @@ export function Sidebar(p: Props) {
         serial={p.serial} name={p.deviceName} devices={p.devices} locked={p.switchLocked}
         tone={p.indicator.tone} onSwitch={p.onSwitch}
       />
+      <StorageBar entries={p.entries} storage={p.storage} />
       <div className="sidebar-scroll">
         <section>
           <h3 className="sidebar-head">Medien</h3>
@@ -122,6 +126,37 @@ export function Sidebar(p: Props) {
         </div>
       </div>
     </nav>
+  );
+}
+
+/** Phone storage as one bar: photos, videos, other, free (all from the loaded library + `df`). */
+function StorageBar({ entries, storage }: { entries: Entry[]; storage: Library["storage"] }) {
+  const s = useMemo(() => storageSplit(entries, storage), [entries, storage]);
+  if (!s) return null;
+  const parts = [
+    { key: "photos", label: "Fotos", bytes: s.photos },
+    { key: "videos", label: "Videos", bytes: s.videos },
+    { key: "other", label: "Sonstiges", bytes: s.other },
+  ];
+  return (
+    <div
+      className="storage"
+      title="Speicher für Apps und Daten. Fotos im Android-Papierkorb belegen weiter Platz, bis sie nach 30 Tagen gelöscht werden."
+    >
+      <div className="storage-head">
+        <span>Speicher</span>
+        <span><b>{formatBytes(s.free)}</b> frei von {formatBytes(s.total)}</span>
+      </div>
+      <div className="storage-bar" role="img"
+        aria-label={`Fotos ${formatBytes(s.photos)}, Videos ${formatBytes(s.videos)}, Sonstiges ${formatBytes(s.other)}, frei ${formatBytes(s.free)}`}>
+        {parts.map((x) => <i key={x.key} className={`seg-${x.key}`} style={{ width: `${pct(x.bytes, s.total)}%` }} />)}
+      </div>
+      <div className="storage-legend">
+        {parts.map((x) => (
+          <span key={x.key}><i className={`seg-${x.key}`} />{x.label} {formatBytes(x.bytes)}</span>
+        ))}
+      </div>
+    </div>
   );
 }
 

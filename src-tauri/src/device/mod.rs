@@ -75,6 +75,14 @@ pub struct RemoteFileInfo {
     pub sha256: String,
 }
 
+/// Size of the phone's user-data partition (`df -k /data`), where photos and apps live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageInfo {
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum DeviceError {
     #[error("adb not found")]
@@ -148,6 +156,11 @@ pub trait Device: Send + Sync {
     ) -> impl Future<Output = Result<Vec<u8>, DeviceError>> + Send;
     fn trash(&self, id: u64) -> impl Future<Output = Result<(), DeviceError>> + Send;
     fn is_trashed(&self, id: u64) -> impl Future<Output = Result<bool, DeviceError>> + Send;
+
+    /// Total and free space of the user-data partition (read-only).
+    fn storage(&self) -> impl Future<Output = Result<StorageInfo, DeviceError>> + Send {
+        async { Err(DeviceError::Command("storage info not supported".into())) }
+    }
 
     /// `stat_hash` for several files; one result per path, in order. Backends override this
     /// with a single shell call.

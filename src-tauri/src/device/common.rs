@@ -129,6 +129,35 @@ pub(crate) fn parse_stat_hash_many(
     sections.into_iter().map(parse_stat_hash).collect()
 }
 
+/// Size of the user-data partition, in KiB (`df` from toybox; read-only).
+pub(crate) const STORAGE_CMD: &str = "df -k /data";
+
+/// Parses `df -k` output: header line, then filesystem, 1K-blocks, used, available, … (a long
+/// filesystem name may wrap the data onto a second line, so tokens are read across lines).
+pub(crate) fn parse_df(out: &str) -> Result<super::StorageInfo, DeviceError> {
+    let err = || DeviceError::Parse(format!("cannot parse df output: {:?}", out.trim()));
+    let mut lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
+    let header = lines.next().ok_or_else(err)?;
+    if !header.starts_with("Filesystem") {
+        return Err(err());
+    }
+    let tokens: Vec<&str> = lines.flat_map(str::split_whitespace).collect();
+    let num = |i: usize| {
+        tokens
+            .get(i)
+            .and_then(|t| t.parse::<u64>().ok())
+            .ok_or_else(err)
+    };
+    let (total, avail) = (num(1)?, num(3)?);
+    if total == 0 || avail > total {
+        return Err(err());
+    }
+    Ok(super::StorageInfo {
+        total_bytes: total * 1024,
+        free_bytes: avail * 1024,
+    })
+}
+
 /// Classify an adb invocation's outcome. Disconnect markers are looked for in stderr, and
 /// in stdout only on failure (stdout may be binary file content for `read_head`).
 pub(crate) fn classify(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<(), DeviceError> {
@@ -451,5 +480,19 @@ mod tests {
         assert!(r[1].is_err(), "missing file is an error for that file only");
         let r = parse_stat_hash_many("garbage", 2);
         assert!(r.iter().all(Result::is_err));
+    }
+
+    #[test]
+    fn df_parsing() {
+        let out = "Filesystem        1K-blocks     Used Available Use% Mounted on\n/dev/block/dm-48 115000000 98000000  16900000  86% /data\n";
+        let s = parse_df(out).unwrap();
+        assert_eq!(s.total_bytes, 115_000_000 * 1024);
+        assert_eq!(s.free_bytes, 16_900_000 * 1024);
+        // Wrapped data line (long device name).
+        let wrapped = "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/bootdevice/by-name/userdata\n 1000 600 400 60% /data\n";
+        assert_eq!(parse_df(wrapped).unwrap().free_bytes, 400 * 1024);
+        assert!(parse_df("df: /data: Permission denied").is_err());
+        assert!(parse_df("Filesystem 1K-blocks Used Available Use% Mounted on\n").is_err());
+        assert!(parse_df("Filesystem 1K-blocks Used Available\nx 10 5 20 x /data").is_err());
     }
 }
