@@ -1,6 +1,6 @@
 [package]
 name = "pxlbldr"
-version = "0.4.0"
+version = "0.5.0"
 description = "Browse, archive and clean up the photos on an Android phone"
 license = "ISC"
 repository = "https://github.com/oberbichler/pxlbldr"
