@@ -63,22 +63,24 @@ describe("facetCounts", () => {
     y(e(1, "DCIM/Camera/"), "2026-01-02"), y(e(2, "DCIM/Camera/", "video"), "2025-05-05"),
     y(e(3, "Download/"), "2026-03-03"), y(e(4, "Download/", "video"), "2024-12-31"),
   ];
-  const none = { photos: true, videos: true, disabledSources: new Set<string>(), disabledYears: new Set<string>() };
+  const none = { media: "all" as const, disabledSources: new Set<string>(), year: null };
   it("equals the totals without filters; years newest first", () => {
     expect(facetCounts(list, none)).toEqual({
-      media: { photos: 2, videos: 2 },
+      media: { all: 4, photos: 2, videos: 2 },
       sources: [{ name: "Downloads", count: 2 }, { name: "Kamera", count: 2 }],
       years: [{ year: "2026", count: 2 }, { year: "2025", count: 1 }, { year: "2024", count: 1 }],
+      allYears: 4,
     });
   });
-  it("each facet follows the other filters", () => {
-    const r = facetCounts(list, { ...none, videos: false, disabledSources: new Set(["Downloads"]) });
-    expect(r.media).toEqual({ photos: 1, videos: 1 });
+  it("each control follows the other filters", () => {
+    const r = facetCounts(list, { ...none, media: "photos", disabledSources: new Set(["Downloads"]) });
+    expect(r.media).toEqual({ all: 2, photos: 1, videos: 1 });
     expect(r.sources).toEqual([{ name: "Downloads", count: 1 }, { name: "Kamera", count: 1 }]);
     // Rows stay (in total order) even when a filter empties them.
     expect(r.years).toEqual([{ year: "2026", count: 1 }, { year: "2025", count: 0 }, { year: "2024", count: 0 }]);
-    const r2 = facetCounts(list, { ...none, disabledYears: new Set(["2026"]) });
-    expect(r2.media).toEqual({ photos: 0, videos: 2 });
+    expect(r.allYears).toBe(1);
+    const r2 = facetCounts(list, { ...none, year: "2026" });
+    expect(r2.media).toEqual({ all: 2, photos: 2, videos: 0 });
     expect(r2.sources).toEqual([{ name: "Downloads", count: 1 }, { name: "Kamera", count: 1 }]);
     expect(r2.years[0]).toEqual({ year: "2026", count: 2 });
   });

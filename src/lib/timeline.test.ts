@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { Row } from "./layout";
-import { formatMonth, monthAt, monthOffsets, railMarks, railToScroll, scrollToRail, type MonthMark } from "./timeline";
+import { formatMonth, monthAt, monthOffsets, railScale, railToScroll, scrollToRail, type MonthMark } from "./timeline";
 
 const rows: Row[] = [
   { kind: "month", month: "2026-11", label: "" },
   { kind: "day", day: "2026-11-29", label: "", entryIds: [1] },
-  { kind: "tiles", day: "2026-11-29", entryIds: [1] },
+  { kind: "tiles", day: "2026-11-29", entryIds: [1], height: 96, widths: [96] },
   { kind: "month", month: "2026-10", label: "" },
   { kind: "day", day: "2026-10-01", label: "", entryIds: [2] },
-  { kind: "tiles", day: "2026-10-01", entryIds: [2] },
+  { kind: "tiles", day: "2026-10-01", entryIds: [2], height: 96, widths: [96] },
   { kind: "month", month: "2025-12", label: "" },
 ];
 const size = (i: number) => (rows[i].kind === "month" ? 44 : rows[i].kind === "day" ? 40 : 100);
@@ -51,22 +51,45 @@ describe("monthAt", () => {
   });
 });
 
-describe("railMarks", () => {
-  it("labels each year once and adds month dots with spacing", () => {
-    const months: MonthMark[] = [
-      { month: "2026-11", offset: 0 },
-      { month: "2026-10", offset: 100 },
-      { month: "2026-09", offset: 103 }, // too close to the previous dot
-      { month: "2025-12", offset: 500 },
-      { month: "2024-06", offset: 505 }, // year too close to 2025: no label, becomes a dot? no – too close
-      { month: "2024-05", offset: 900 },
-    ];
-    const r = railMarks(months, 1000, 1000, 20, 6);
-    expect(r.years).toEqual([
-      { year: "2026", y: 0 },
-      { year: "2025", y: 500 },
-    ]);
-    expect(r.dots.map((d) => d.month)).toEqual(["2026-10", "2024-05"]);
+describe("railScale", () => {
+  // 2026 fills most of the scroll range; 2021 and 2020 both sit in the last screen.
+  const months: MonthMark[] = [
+    { month: "2026-11", offset: 0 },
+    { month: "2026-05", offset: 600 },
+    { month: "2025-12", offset: 900 },
+    { month: "2021-03", offset: 1200 },
+    { month: "2020-07", offset: 1250 },
+    { month: "2020-04", offset: 1300 },
+  ];
+  const sc = railScale(months, 1000, 400, 20);
+  it("labels every year, also the ones in the last screen", () => {
+    expect(sc.years.map((y) => y.year)).toEqual(["2026", "2025", "2021", "2020"]);
+    const ys = sc.years.map((y) => y.y);
+    for (let k = 1; k < ys.length; k++) expect(ys[k] - ys[k - 1]).toBeGreaterThanOrEqual(20);
+    expect(ys[ys.length - 1]).toBeLessThanOrEqual(380);
+  });
+  it("maps scroll and rail consistently and monotonically", () => {
+    expect(sc.toRail(0)).toBe(0);
+    expect(sc.toRail(1000)).toBe(400);
+    let prev = -1;
+    for (let s = 0; s <= 1000; s += 50) {
+      const y = sc.toRail(s);
+      expect(y).toBeGreaterThanOrEqual(prev);
+      prev = y;
+      if (s < 900) expect(Math.abs(sc.toScroll(y) - s)).toBeLessThan(1);
+    }
+  });
+  it("names the month under the pointer, also inside the last screen", () => {
+    expect(sc.monthAtRail(0)).toBe("2026-11");
+    const y2020 = sc.years[3].y;
+    expect(sc.monthAtRail(y2020 + 1)).toBe("2020-07");
+    expect(sc.monthAtRail(399)).toBe("2020-04");
+  });
+  it("is empty without months", () => {
+    const e = railScale([], 1000, 400);
+    expect(e.years).toEqual([]);
+    expect(e.toRail(500)).toBe(0);
+    expect(e.monthAtRail(10)).toBeNull();
   });
 });
 

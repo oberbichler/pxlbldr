@@ -2,10 +2,10 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Mouse
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Entry } from "../types";
 import { buildRows } from "../lib/layout";
-import { gridMetrics } from "../lib/grid";
 import { thumbUrl } from "../api";
 import { checkState, tileClickAction } from "../lib/selection";
 import { Check } from "./Check";
+import { formatDuration } from "../lib/meta";
 import { Timeline } from "./Timeline";
 import { monthOffsets } from "../lib/timeline";
 
@@ -48,14 +48,15 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
     return () => ro.disconnect();
   }, []);
 
-  const { perRow, tile } = gridMetrics(width, zoom, GAP);
-  const rows = useMemo(() => buildRows(entries, perRow), [entries, perRow]);
+  // `zoom` is the target row height of the justified layout.
+  const rows = useMemo(() => buildRows(entries, width, zoom, GAP), [entries, width, zoom]);
 
   const sizeOf = (i: number) => {
     const r = rows[i];
-    return r.kind === "month" ? MONTH_H : r.kind === "day" ? DAY_H : tile + GAP;
+    return r.kind === "month" ? MONTH_H : r.kind === "day" ? DAY_H : r.height + GAP;
   };
-  const months = useMemo(() => monthOffsets(rows, sizeOf, PAD), [rows, tile]);
+  const months = useMemo(() => monthOffsets(rows, sizeOf, PAD), [rows]);
+
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -67,7 +68,7 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
   });
 
   // Row sizes are fixed per layout; re-measure when the layout changes.
-  useEffect(() => virtualizer.measure(), [virtualizer, rows, tile]);
+  useEffect(() => virtualizer.measure(), [virtualizer, rows]);
 
   return (
     <div className="grid-wrap">
@@ -103,11 +104,11 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
             }
             return (
               <div key={v.key} className="tiles" style={{ ...style, gap: GAP }}>
-                {row.entryIds.map((id) => {
+                {row.entryIds.map((id, k) => {
                   const e = byId.get(id);
                   return e ? (
                     <Tile
-                      key={id} serial={serial} entry={e} size={tile}
+                      key={id} serial={serial} entry={e} width={row.widths[k]} height={row.height}
                       selected={selected.has(id)} exported={exported.has(id)}
                       onClick={onTileClick} onOpen={onOpen}
                     />
@@ -126,14 +127,15 @@ export function Grid({ serial, entries, byId, zoom, selected, exported, onTileCl
 interface TileProps {
   serial: string;
   entry: Entry;
-  size: number;
+  width: number;
+  height: number;
   selected: boolean;
   exported: boolean;
   onClick: (id: number, mods: ClickMods) => void;
   onOpen: (id: number) => void;
 }
 
-const Tile = memo(function Tile({ serial, entry, size, selected, exported, onClick, onOpen }: TileProps) {
+const Tile = memo(function Tile({ serial, entry, width, height, selected, exported, onClick, onOpen }: TileProps) {
   const [failed, setFailed] = useState(false);
   // A reload (e.g. after the phone reconnected) brings new entry objects: retry missing thumbnails.
   useEffect(() => setFailed(false), [entry]);
@@ -146,7 +148,7 @@ const Tile = memo(function Tile({ serial, entry, size, selected, exported, onCli
   return (
     <div
       className={selected ? "tile selected" : "tile"}
-      style={{ width: size, height: size }}
+      style={{ width, height }}
       title={entry.name}
       onClick={(ev) => handle(false, ev)}
     >
@@ -161,7 +163,12 @@ const Tile = memo(function Tile({ serial, entry, size, selected, exported, onCli
           />
         )}
       </div>
-      {entry.kind === "video" && !failed && <span className="play" aria-hidden="true">▶</span>}
+      {entry.kind === "video" && (
+        <span className="duration">
+          {entry.durationMs !== null ? formatDuration(entry.durationMs) : "Video"}
+          <svg viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 1l7 4-7 4z" fill="currentColor" /></svg>
+        </span>
+      )}
       <span className="tile-shade" />
       <button
         type="button" className="tile-check" tabIndex={-1}
@@ -175,7 +182,6 @@ const Tile = memo(function Tile({ serial, entry, size, selected, exported, onCli
         <Check state={selected ? "on" : "off"} />
       </button>
       <span className="badges">
-        {entry.kind === "video" && <span className="badge">▶ Video</span>}
         {entry.motion && <span className="badge">◉ Motion</span>}
         {entry.raw && <span className="badge">RAW</span>}
         {exported && <span className="badge ok">✓ Kopiert</span>}

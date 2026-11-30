@@ -24,3 +24,6 @@ dist-ssr
 *.sw?
 src-tauri/target
 src-tauri/gen/schemas
+
+# Agent worktrees
+.claude/worktrees/

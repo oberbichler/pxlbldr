@@ -50,45 +50,93 @@ export function monthAt(months: MonthMark[], scrollTop: number): string | null {
   return months[best].month;
 }
 
-export interface RailMarks {
-  /** Year labels (newest first, top to bottom), only where there is room. */
+export interface RailScale {
+  /** Rail position (0 … railH) for a scroll position. */
+  toRail: (scrollTop: number) => number;
+  /** Scroll position for a rail position. */
+  toScroll: (y: number) => number;
+  /** Month a rail position stands for (also inside years that share the last screen). */
+  monthAtRail: (y: number) => string | null;
+  /** Year labels (newest first, top to bottom). */
   years: { year: string; y: number }[];
   /** Month dots, only where they do not crowd each other or a year label. */
   dots: { month: string; y: number }[];
 }
 
-/** Places year labels and month dots on a rail of height `railH`. */
-export function railMarks(
-  months: MonthMark[],
-  maxScroll: number,
-  railH: number,
-  yearGap = 20,
-  dotGap = 6,
-): RailMarks {
-  const years: RailMarks["years"] = [];
-  const dots: RailMarks["dots"] = [];
-  let lastYear = "";
-  let lastLabelY = -Infinity;
-  let lastDotY = -Infinity;
+interface Band {
+  year: string;
+  months: MonthMark[];
+  s0: number;
+  len: number;
+  y0: number;
+  px: number;
+}
+
+/** Rail layout: every year gets a band of at least `minYear` px (so each year has its label, also
+ * the old ones that all sit in the last screen and share one scroll position); the remaining
+ * height is split by each year's share of the scroll range. Linear inside a band. */
+export function railScale(months: MonthMark[], maxScroll: number, railH: number, minYear = 20, dotGap = 6): RailScale {
+  const groups: { year: string; months: MonthMark[] }[] = [];
   for (const m of months) {
-    const y = scrollToRail(m.offset, maxScroll, railH);
     const year = m.month.slice(0, 4);
-    if (year !== lastYear) {
-      lastYear = year;
-      // The first month of a year (newest first: its latest month) carries the label.
-      if (y - lastLabelY >= yearGap) {
-        years.push({ year, y });
-        lastLabelY = y;
-        lastDotY = y;
-        continue;
-      }
-    }
-    if (y - lastDotY >= dotGap && y - lastLabelY >= yearGap / 2) {
-      dots.push({ month: m.month, y });
-      lastDotY = y;
-    }
+    const last = groups[groups.length - 1];
+    if (last?.year === year) last.months.push(m);
+    else groups.push({ year, months: [m] });
   }
-  return { years, dots };
+  const clampS = (v: number) => Math.min(Math.max(v, 0), Math.max(0, maxScroll));
+  const n = groups.length;
+  const minPx = n > 0 ? Math.min(minYear, railH / n) : 0;
+  const spare = Math.max(0, railH - n * minPx);
+  const bands: Band[] = [];
+  let y = 0;
+  groups.forEach((g, i) => {
+    const s0 = clampS(g.months[0].offset);
+    const s1 = i + 1 < n ? clampS(groups[i + 1].months[0].offset) : Math.max(0, maxScroll);
+    const len = Math.max(0, s1 - s0);
+    const px = minPx + (maxScroll > 0 ? (spare * len) / maxScroll : spare / Math.max(1, n));
+    bands.push({ year: g.year, months: g.months, s0, len, y0: y, px });
+    y += px;
+  });
+
+  const toRail = (scrollTop: number) => {
+    if (bands.length === 0 || maxScroll <= 0) return 0;
+    const st = clampS(scrollTop);
+    if (st >= maxScroll) return railH;
+    for (const b of bands) {
+      if (st < b.s0 + b.len) return b.y0 + (b.len > 0 ? ((st - b.s0) / b.len) * b.px : 0);
+    }
+    return railH;
+  };
+  const bandAt = (yy: number) => bands.find((b) => yy < b.y0 + b.px) ?? bands[bands.length - 1];
+  const toScroll = (yy: number) => {
+    if (bands.length === 0) return 0;
+    const b = bandAt(Math.min(Math.max(yy, 0), railH));
+    const f = b.px > 0 ? Math.min(1, Math.max(0, (yy - b.y0) / b.px)) : 0;
+    return clampS(b.s0 + f * b.len);
+  };
+  const monthAtRail = (yy: number) => {
+    if (bands.length === 0) return null;
+    const b = bandAt(Math.min(Math.max(yy, 0), railH));
+    if (b.len > 0) return monthAt(b.months, b.s0 + ((yy - b.y0) / b.px) * b.len) ?? b.months[0].month;
+    // Year inside the last screen: spread its months evenly over the band.
+    const k = Math.min(b.months.length - 1, Math.max(0, Math.floor(((yy - b.y0) / b.px) * b.months.length)));
+    return b.months[k].month;
+  };
+
+  const years = bands.map((b) => ({ year: b.year, y: b.y0 }));
+  const dots: RailScale["dots"] = [];
+  for (const b of bands) {
+    let lastY = b.y0;
+    b.months.slice(1).forEach((m, k) => {
+      const my =
+        b.len > 0 ? b.y0 + ((Math.min(m.offset, b.s0 + b.len) - b.s0) / b.len) * b.px : b.y0 + ((k + 1) / b.months.length) * b.px;
+      if (my - lastY >= dotGap && my - b.y0 >= minYear / 2 && b.y0 + b.px - my >= 2) {
+        dots.push({ month: m.month, y: my });
+        lastY = my;
+      }
+    });
+  }
+  return { toRail, toScroll, monthAtRail, years, dots };
 }
 
 const monthLabel = new Intl.DateTimeFormat("de-DE", { month: "long", year: "numeric" });

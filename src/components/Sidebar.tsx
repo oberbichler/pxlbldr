@@ -3,6 +3,7 @@ import type { DeviceInfo, Entry, Library } from "../types";
 import { deviceLabel, isReady, stateText, type Indicator } from "../lib/connection";
 import { PhoneIcon } from "./ConnectScreen";
 import { facetCounts } from "../lib/sources";
+import type { MediaChoice } from "../lib/prefs";
 import { pct, storageSplit } from "../lib/storage";
 import { formatBytes, formatCount } from "../lib/format";
 import { Check } from "./Check";
@@ -23,24 +24,26 @@ interface Props {
   /** Phone storage (`null` when unknown: the bar is hidden). */
   storage: Library["storage"];
   visibleCount: number;
-  photos: boolean;
-  videos: boolean;
+  media: MediaChoice;
   disabledSources: ReadonlySet<string>;
-  disabledYears: ReadonlySet<string>;
-  onPhotos: (on: boolean) => void;
-  onVideos: (on: boolean) => void;
+  year: string | null;
+  onMedia: (m: MediaChoice) => void;
   onDisabledSources: (off: Set<string>) => void;
-  onDisabledYears: (off: Set<string>) => void;
+  onYear: (year: string | null) => void;
 }
 
-/** Left sidebar: media type and source toggles (each independently on/off). */
+const MEDIA: { key: MediaChoice; label: string }[] = [
+  { key: "all", label: "Alle" },
+  { key: "photos", label: "Fotos" },
+  { key: "videos", label: "Videos" },
+];
+
+/** Left sidebar: phone, storage, media type (one), year (one or all), sources (several). */
 export function Sidebar(p: Props) {
-  // Each count shows how many entries the toggle stands for under the other filter.
-  const { media, sources, years } = useMemo(
-    () => facetCounts(p.entries, {
-      photos: p.photos, videos: p.videos, disabledSources: p.disabledSources, disabledYears: p.disabledYears,
-    }),
-    [p.entries, p.photos, p.videos, p.disabledSources, p.disabledYears],
+  // Each count shows how many entries the control stands for under the other filters.
+  const { media, sources, years, allYears } = useMemo(
+    () => facetCounts(p.entries, { media: p.media, disabledSources: p.disabledSources, year: p.year }),
+    [p.entries, p.media, p.disabledSources, p.year],
   );
 
   const toggleSource = (name: string) => {
@@ -51,15 +54,6 @@ export function Sidebar(p: Props) {
   };
   const allOn = sources.every((s) => !p.disabledSources.has(s.name));
   const allOff = sources.every((s) => p.disabledSources.has(s.name));
-  const toggleYear = (year: string) => {
-    const next = new Set(p.disabledYears);
-    if (next.has(year)) next.delete(year);
-    else next.add(year);
-    p.onDisabledYears(next);
-  };
-  const yearsAllOn = years.every((y) => !p.disabledYears.has(y.year));
-  const yearsAllOff = years.every((y) => p.disabledYears.has(y.year));
-
   return (
     <nav className="sidebar" aria-label="Filter" style={{ width: p.width }}>
       <DeviceMenu
@@ -69,9 +63,32 @@ export function Sidebar(p: Props) {
       <StorageBar entries={p.entries} storage={p.storage} />
       <div className="sidebar-scroll">
         <section>
-          <h3 className="sidebar-head">Medien</h3>
-          <Toggle label="Fotos" count={media.photos} on={p.photos} onClick={() => p.onPhotos(!p.photos)} />
-          <Toggle label="Videos" count={media.videos} on={p.videos} onClick={() => p.onVideos(!p.videos)} />
+          <h3 className="sidebar-head">Medientyp</h3>
+          <div className="segmented" role="radiogroup" aria-label="Medientyp">
+            {MEDIA.map((m) => (
+              <button
+                key={m.key} type="button" role="radio" aria-checked={p.media === m.key}
+                className={p.media === m.key ? "on" : undefined} onClick={() => p.onMedia(m.key)}
+                title={`${formatCount(media[m.key])} ${m.key === "videos" ? "Videos" : m.key === "photos" ? "Fotos" : "Elemente"}`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </section>
+        <section>
+          <h3 className="sidebar-head"><label htmlFor="year-select">Jahr</label></h3>
+          <div className="select-wrap">
+            <select
+              id="year-select" value={p.year ?? ""}
+              onChange={(e) => p.onYear(e.target.value === "" ? null : e.target.value)}
+            >
+              <option value="">Alle Jahre ({formatCount(allYears)})</option>
+              {years.map((y) => (
+                <option key={y.year} value={y.year}>{y.year} ({formatCount(y.count)})</option>
+              ))}
+            </select>
+          </div>
         </section>
         <section>
           <h3 className="sidebar-head">
@@ -92,28 +109,6 @@ export function Sidebar(p: Props) {
             <Toggle
               key={s.name} label={s.name} count={s.count}
               on={!p.disabledSources.has(s.name)} onClick={() => toggleSource(s.name)}
-            />
-          ))}
-        </section>
-        <section>
-          <h3 className="sidebar-head">
-            <span>Jahre</span>
-            <span className="sidebar-links">
-              <button type="button" className="link" disabled={yearsAllOn} onClick={() => p.onDisabledYears(new Set())}>
-                Alle
-              </button>
-              <button
-                type="button" className="link" disabled={yearsAllOff}
-                onClick={() => p.onDisabledYears(new Set([...p.disabledYears, ...years.map((y) => y.year)]))}
-              >
-                Keine
-              </button>
-            </span>
-          </h3>
-          {years.map((y) => (
-            <Toggle
-              key={y.year} label={y.year} count={y.count}
-              on={!p.disabledYears.has(y.year)} onClick={() => toggleYear(y.year)}
             />
           ))}
         </section>

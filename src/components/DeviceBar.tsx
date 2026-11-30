@@ -118,20 +118,17 @@ export function DeviceBar(p: Props) {
           </svg>
         </button>
       </div>
-      <div className={p.selectedCount > 0 ? "toolbar-row actions has-selection" : "toolbar-row actions"}>
-        {p.selectedCount > 0 ? (
-          <>
-            <button className="clear" onClick={p.onClearSelection} title="Auswahl aufheben (Esc)" aria-label="Auswahl aufheben">✕</button>
-            <span className="selection">{selectionLine(p.selectedCount, p.selectedSize)}</span>
-          </>
-        ) : (
-          <span className="hint">Haken zum Auswählen · Klick zum Öffnen · Shift für Bereich</span>
-        )}
-        <span className="spacer" />
-        <button onClick={p.onCopy} disabled={noSel}>Kopieren</button>
-        <button className="primary" onClick={p.onTake} disabled={noSel}>Übernehmen &amp; vom Handy löschen</button>
-        <button className="danger-outline" onClick={p.onTrash} disabled={noSel}>In den Papierkorb</button>
-      </div>
+      {p.selectedCount > 0 && (
+        // Selection bar (Google-Fotos style): only while something is selected.
+        <div className="selbar" role="toolbar" aria-label="Auswahl">
+          <button className="selbar-clear" onClick={p.onClearSelection} title="Auswahl aufheben (Esc)" aria-label="Auswahl aufheben">✕</button>
+          <span className="selection">{selectionLine(p.selectedCount, p.selectedSize)}</span>
+          <span className="spacer" />
+          <button onClick={p.onCopy} disabled={noSel}>Kopieren</button>
+          <button className="solid" onClick={p.onTake} disabled={noSel}>Übernehmen &amp; vom Handy löschen</button>
+          <button onClick={p.onTrash} disabled={noSel}>In den Papierkorb</button>
+        </div>
+      )}
     </header>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
 import {
-  formatMonth, monthAt, railMarks, railToScroll, scrollToRail, type MonthMark,
+  formatMonth, monthAt, railScale, type MonthMark,
 } from "../lib/timeline";
 
 /** Vertical inset of the rail inside its column (px). */
@@ -66,7 +66,8 @@ export function Timeline({ scrollRef, months, totalSize }: Props) {
     };
   }, [scrollRef]);
 
-  const marks = useMemo(() => railMarks(months, maxScroll, railH), [months, maxScroll, railH]);
+  const scale = useMemo(() => railScale(months, maxScroll, railH), [months, maxScroll, railH]);
+  const marks = scale;
 
   if (months.length === 0 || maxScroll <= 0) {
     return <div className="timeline" ref={railRef} aria-hidden="true" />;
@@ -78,12 +79,12 @@ export function Timeline({ scrollRef, months, totalSize }: Props) {
   };
   const jump = (y: number) => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = railToScroll(y, maxScroll, railH);
+    if (el) el.scrollTop = scale.toScroll(y);
   };
 
-  const thumbY = scrollToRail(scrollTop, maxScroll, railH);
+  const thumbY = scale.toRail(scrollTop);
   const current = monthAt(months, scrollTop);
-  const hoverMonth = hoverY !== null ? monthAt(months, railToScroll(hoverY, maxScroll, railH)) : null;
+  const hoverMonth = hoverY !== null ? scale.monthAtRail(hoverY) : null;
   const showThumbLabel = (scrolling || dragging) && hoverY === null;
 
   return (
