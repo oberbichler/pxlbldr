@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Entry } from "../types";
-import { mediaCounts, sourceCounts, sourceGroup } from "./sources";
+import { facetCounts, mediaCounts, sourceCounts, sourceGroup } from "./sources";
 
 const WA = "Android/media/com.whatsapp/WhatsApp/Media/";
 
@@ -54,5 +54,22 @@ describe("sourceCounts / mediaCounts", () => {
   });
   it("counts screenshots as photos", () => {
     expect(mediaCounts(list)).toEqual({ photos: 7, videos: 1 });
+  });
+});
+
+describe("facetCounts", () => {
+  const list = [e(1, "DCIM/Camera/"), e(2, "DCIM/Camera/", "video"), e(3, "Download/"), e(4, "Download/", "video")];
+  it("equals the totals without filters", () => {
+    expect(facetCounts(list, true, true, new Set())).toEqual({
+      media: { photos: 2, videos: 2 },
+      sources: [{ name: "Downloads", count: 2 }, { name: "Kamera", count: 2 }],
+    });
+  });
+  it("media counts follow the sources, source counts follow the media types", () => {
+    const r = facetCounts(list, true, false, new Set(["Downloads"]));
+    expect(r.media).toEqual({ photos: 1, videos: 1 });
+    // Rows stay (in total order) even when a filter empties them.
+    expect(r.sources).toEqual([{ name: "Downloads", count: 1 }, { name: "Kamera", count: 1 }]);
+    expect(facetCounts(list, false, false, new Set()).sources.map((s) => s.count)).toEqual([0, 0]);
   });
 });

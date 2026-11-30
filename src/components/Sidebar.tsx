@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DeviceInfo, Entry } from "../types";
 import { deviceLabel, isReady, stateText, type Indicator } from "../lib/connection";
 import { PhoneIcon } from "./ConnectScreen";
-import { mediaCounts, sourceCounts } from "../lib/sources";
+import { facetCounts } from "../lib/sources";
 import { formatCount } from "../lib/format";
 import { Check } from "./Check";
 
@@ -30,8 +30,11 @@ interface Props {
 
 /** Left sidebar: media type and source toggles (each independently on/off). */
 export function Sidebar(p: Props) {
-  const media = useMemo(() => mediaCounts(p.entries), [p.entries]);
-  const sources = useMemo(() => sourceCounts(p.entries), [p.entries]);
+  // Each count shows how many entries the toggle stands for under the other filter.
+  const { media, sources } = useMemo(
+    () => facetCounts(p.entries, p.photos, p.videos, p.disabledSources),
+    [p.entries, p.photos, p.videos, p.disabledSources],
+  );
 
   const toggleSource = (name: string) => {
     const next = new Set(p.disabledSources);
