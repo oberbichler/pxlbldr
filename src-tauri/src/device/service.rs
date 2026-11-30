@@ -12,11 +12,14 @@
 //! The device commands, quoting and error classification come from `common`, so every
 //! transport behaves identically to the adb CLI backend (`AdbDevice`).
 use super::common::{
-    check_content_output, classify, is_trashed_cmd, list_media_cmd, media_thumbnail_cmd,
-    parse_is_trashed, parse_media_listing, parse_stat_hash, read_head_cmd, stat_hash_cmd,
+    TRASH_PARALLEL, check_content_output, classify, is_trashed_cmd, list_media_cmd,
+    media_thumbnail_cmd, parse_is_trashed, parse_media_listing, parse_remaining, parse_stat_hash,
+    parse_stat_hash_many, read_head_cmd, remaining_cmd, stat_hash_cmd, stat_hash_many_cmd,
     trash_cmd, validate_media_thumb,
 };
 use super::{Device, DeviceError, RawMedia, RemoteFileInfo};
+use futures_util::{StreamExt, stream};
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -411,5 +414,38 @@ impl<T: Transport> Device for ServiceDevice<T> {
     /// Trashed rows are hidden from shell queries, so "no row" means trashed (or gone).
     async fn is_trashed(&self, id: u64) -> Result<bool, DeviceError> {
         parse_is_trashed(&self.content(&is_trashed_cmd(id)).await?)
+    }
+    async fn stat_hash_many(&self, paths: &[&str]) -> Vec<Result<RemoteFileInfo, DeviceError>> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        match self.shell(&stat_hash_many_cmd(paths)).await {
+            Ok((out, _)) => parse_stat_hash_many(&out, paths.len()),
+            Err(e) => {
+                let msg = e.to_string();
+                let first = Err(e);
+                std::iter::once(first)
+                    .chain((1..paths.len()).map(|_| Err(DeviceError::Command(msg.clone()))))
+                    .collect()
+            }
+        }
+    }
+
+    /// `trash` for many ids, `TRASH_PARALLEL` at a time (still the only kind of write).
+    async fn trash_many(&self, ids: &[u64]) -> Result<(), DeviceError> {
+        // One update per id (bulk updates are refused), several at a time.
+        let results: Vec<Result<(), DeviceError>> = stream::iter(ids.to_vec())
+            .map(|id| self.trash(id))
+            .buffer_unordered(TRASH_PARALLEL)
+            .collect()
+            .await;
+        results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
+    }
+
+    async fn remaining(&self, ids: &[u64]) -> Result<HashSet<u64>, DeviceError> {
+        match remaining_cmd(ids) {
+            Some(cmd) => parse_remaining(&self.content(&cmd).await?),
+            None => Ok(HashSet::new()),
+        }
     }
 }

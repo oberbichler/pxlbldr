@@ -59,6 +59,20 @@ FocalLengthIn35mmFilm, DateTimeOriginal + OffsetTimeOriginal and GPS (incl. alti
   write we ever issue is the `is_trashed:i:1` update, this confirms the move to trash.
 - Registering a pushed file: `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/…`.
 
+## Bulk trash (probed 2026-11-30 with our own pushed probe images only)
+- A bulk update with a selection is refused, nothing changes:
+  `content update --uri content://media/external/file --where '_id IN (…)' --bind is_trashed:i:1`
+  → `IllegalArgumentException: Movement of content://media/external/file which isn't part of
+  well-defined collection not allowed`; same for `…/images/media` and `…/video/media`.
+- So trashing stays one `content update` per item URI. Each `content` call starts a JVM
+  (~1.35 s). They parallelise well (8× `content query`: sequential 10.8 s, 8 parallel 1.6 s,
+  16 parallel 1.8 s for 16 calls).
+- Confirming with ONE query for many ids works:
+  `content query --uri content://media/external/file --projection _id --where '_id IN (…)'`
+  lists the ids that are still visible (= not trashed).
+- Result (Pixel 8, direct USB): 16 items trashed + confirmed in 4.1 s (0.26 s/item) instead of
+  ~2.7 s/item (update + query per item, sequential).
+
 ## adb server socket (stage 1) — probed 2026-11-29, read-only
 The app talks to the adb **server** directly (`127.0.0.1:5037`, `ANDROID_ADB_SERVER_PORT`
 respected) instead of spawning `adb` per call (`src-tauri/src/device/server.rs`). The CLI

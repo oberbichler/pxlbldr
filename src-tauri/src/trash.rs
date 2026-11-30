@@ -38,28 +38,44 @@ const CHANGED: &str = "Datei hat sich auf dem Handy geändert";
 const UNREACHABLE: &str = "Handy nicht erreichbar";
 const TRASH_FAILED: &str = "In den Papierkorb verschieben fehlgeschlagen";
 
-/// Moves `id` to the trash and confirms it is there. Records the outcome in `out`.
-async fn trash_one<D: Device>(dev: &D, id: u64, out: &mut TrashReport) {
-    let result = match dev.trash(id).await {
-        Err(e) => Err(e.to_string()),
-        Ok(()) => match dev.is_trashed(id).await {
-            Ok(true) => Ok(()),
-            Ok(false) => Err("nicht im Papierkorb bestätigt".to_string()),
-            Err(e) => Err(e.to_string()),
-        },
-    };
-    match result {
-        Ok(()) => out.trashed.push(id),
-        Err(detail) => out.skipped.push((id, format!("{TRASH_FAILED}: {detail}"))),
+/// Entries per batch. A batch runs its per-item updates concurrently and confirms them all with
+/// ONE `content query` (each `content` call starts a JVM on the phone, ~1.3 s) instead of one
+/// query per file. It is also the granularity of cancel and progress.
+const BATCH_ENTRIES: usize = 24;
+/// Files per `stat_hash_many` shell call (keeps the command well below adb's limits).
+const STAT_CHUNK: usize = 32;
+
+/// Moves `ids` to the trash in one call and confirms each id separately. Records outcomes.
+async fn trash_confirm<D: Device>(dev: &D, ids: &[u64], out: &mut TrashReport) {
+    if ids.is_empty() {
+        return;
+    }
+    // An error may still have trashed some rows: the query below is the source of truth.
+    let update_err = dev.trash_many(ids).await.err().map(|e| e.to_string());
+    match dev.remaining(ids).await {
+        Ok(left) => {
+            for &id in ids {
+                if left.contains(&id) {
+                    let detail = update_err
+                        .clone()
+                        .unwrap_or_else(|| "nicht im Papierkorb bestätigt".to_string());
+                    out.skipped.push((id, format!("{TRASH_FAILED}: {detail}")));
+                } else {
+                    out.trashed.push(id);
+                }
+            }
+        }
+        Err(e) => {
+            let detail = update_err.unwrap_or_else(|| e.to_string());
+            for &id in ids {
+                out.skipped.push((id, format!("{TRASH_FAILED}: {detail}")));
+            }
+        }
     }
 }
 
-/// Checks that every member of `entry` is eligible; returns the reason to skip otherwise.
-async fn check_entry<D: Device>(
-    dev: &D,
-    entry: &Entry,
-    verified: &HashMap<u64, (&str, &str, u64)>,
-) -> Result<(), String> {
+/// Local part of the eligibility check: every member verified in this export.
+fn check_verified(entry: &Entry, verified: &HashMap<u64, (&str, &str, u64)>) -> Result<(), String> {
     let n_verified = entry
         .members
         .iter()
@@ -71,17 +87,45 @@ async fn check_entry<D: Device>(
     if n_verified < entry.members.len() {
         return Err(PAIR_INCOMPLETE.to_string());
     }
-    for id in &entry.members {
-        let (path, sha256, size) = verified[id];
-        let info = dev
-            .stat_hash(path)
-            .await
-            .map_err(|e| format!("{UNREACHABLE}: {e}"))?;
-        if info.sha256 != sha256 || info.size != size {
-            return Err(CHANGED.to_string());
-        }
-    }
     Ok(())
+}
+
+/// Phone part: every member still has the verified sha256 and size (batched shell calls).
+/// One result per entry, in order.
+async fn check_unchanged<D: Device>(
+    dev: &D,
+    entries: &[&Entry],
+    verified: &HashMap<u64, (&str, &str, u64)>,
+) -> Vec<Result<(), String>> {
+    let members: Vec<u64> = entries
+        .iter()
+        .flat_map(|e| e.members.iter().copied())
+        .collect();
+    let mut infos = Vec::with_capacity(members.len());
+    for chunk in members.chunks(STAT_CHUNK) {
+        let paths: Vec<&str> = chunk.iter().map(|id| verified[id].0).collect();
+        infos.extend(dev.stat_hash_many(&paths).await);
+    }
+    let mut infos = infos.into_iter();
+    entries
+        .iter()
+        .map(|entry| {
+            let mut res = Ok(());
+            for id in &entry.members {
+                let (_, sha256, size) = verified[id];
+                let r = match infos.next() {
+                    Some(Ok(info)) if info.sha256 == sha256 && info.size == size => Ok(()),
+                    Some(Ok(_)) => Err(CHANGED.to_string()),
+                    Some(Err(e)) => Err(format!("{UNREACHABLE}: {e}")),
+                    None => Err(UNREACHABLE.to_string()),
+                };
+                if res.is_ok() {
+                    res = r;
+                }
+            }
+            res
+        })
+        .collect()
 }
 
 /// Number of distinct member ids in `entries`.
@@ -99,14 +143,26 @@ fn count_members(entries: &[Entry]) -> usize {
 /// the verified sha256 and size on the phone; otherwise the whole entry is skipped (recorded
 /// under the entry id). Only then each member is trashed and confirmed via `is_trashed`.
 ///
-/// `cancel` is checked before each entry (an entry — e.g. a RAW pair — is never split by a
-/// cancel); `on_progress` is called once up front and after each entry.
+/// Works in batches of entries (see `BATCH_ENTRIES`): `cancel` is checked before each batch, so
+/// an entry (e.g. a RAW pair) is never split by a cancel; `on_progress` is called once up front
+/// and after each batch.
 pub async fn trash_verified<D: Device>(
     dev: &D,
     entries: &[Entry],
     report: &ExportReport,
     cancel: &AtomicBool,
+    on_progress: impl FnMut(TrashProgress),
+) -> TrashReport {
+    trash_verified_in(dev, entries, report, cancel, on_progress, BATCH_ENTRIES).await
+}
+
+async fn trash_verified_in<D: Device>(
+    dev: &D,
+    entries: &[Entry],
+    report: &ExportReport,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(TrashProgress),
+    batch: usize,
 ) -> TrashReport {
     // An id is eligible only if every result for it is Verified (any Failed disqualifies).
     let failed: HashSet<u64> = report
@@ -136,25 +192,44 @@ pub async fn trash_verified<D: Device>(
     let mut processed: HashSet<u64> = HashSet::new();
     let total = count_members(entries);
     on_progress(TrashProgress { done: 0, total });
-    for entry in entries {
-        if entry.members.iter().all(|id| attempted.contains(id)) {
-            continue;
-        }
+    for chunk in entries.chunks(batch.max(1)) {
         if cancel.load(Ordering::SeqCst) {
             out.cancelled = true;
             break;
         }
-        match check_entry(dev, entry, &verified).await {
-            Err(reason) => out.skipped.push((entry.id, reason)),
-            Ok(()) => {
-                for &id in &entry.members {
-                    if attempted.insert(id) {
-                        trash_one(dev, id, &mut out).await;
-                    }
-                }
+        let mut local_ok: Vec<&Entry> = Vec::new();
+        let mut seen: HashSet<u64> = HashSet::new();
+        for entry in chunk {
+            // Duplicates (already handled in this call or this batch) are ignored.
+            if entry
+                .members
+                .iter()
+                .all(|id| attempted.contains(id) || seen.contains(id))
+            {
+                continue;
+            }
+            seen.extend(entry.members.iter().copied());
+            match check_verified(entry, &verified) {
+                Err(reason) => out.skipped.push((entry.id, reason)),
+                Ok(()) => local_ok.push(entry),
             }
         }
-        processed.extend(entry.members.iter().copied());
+        let mut ids: Vec<u64> = Vec::new();
+        let checks = check_unchanged(dev, &local_ok, &verified).await;
+        for (entry, check) in local_ok.iter().zip(checks) {
+            match check {
+                Err(reason) => out.skipped.push((entry.id, reason)),
+                Ok(()) => ids.extend(
+                    entry
+                        .members
+                        .iter()
+                        .copied()
+                        .filter(|id| attempted.insert(*id)),
+                ),
+            }
+        }
+        trash_confirm(dev, &ids, &mut out).await;
+        processed.extend(chunk.iter().flat_map(|e| e.members.iter().copied()));
         on_progress(TrashProgress {
             done: processed.len(),
             total,
@@ -164,33 +239,45 @@ pub async fn trash_verified<D: Device>(
 }
 
 /// Trash without verification (the UI shows a warning first). `groups` are the member ids per
-/// entry; `cancel` is checked before each group, so a RAW pair is never split by a cancel.
-/// `on_progress` counts files and is called once up front and after each file.
+/// entry. Works in batches of groups: `cancel` is checked before each batch, so a RAW pair is
+/// never split by a cancel. `on_progress` counts files and is called once up front and after
+/// each batch.
 pub async fn trash_items<D: Device>(
     dev: &D,
     groups: &[Vec<u64>],
     cancel: &AtomicBool,
+    on_progress: impl FnMut(TrashProgress),
+) -> TrashReport {
+    trash_items_in(dev, groups, cancel, on_progress, BATCH_ENTRIES).await
+}
+
+async fn trash_items_in<D: Device>(
+    dev: &D,
+    groups: &[Vec<u64>],
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(TrashProgress),
+    batch: usize,
 ) -> TrashReport {
     let mut out = TrashReport::default();
     let mut attempted: HashSet<u64> = HashSet::new();
     let total = groups.iter().flatten().collect::<HashSet<_>>().len();
     on_progress(TrashProgress { done: 0, total });
-    for group in groups {
+    for chunk in groups.chunks(batch.max(1)) {
         if cancel.load(Ordering::SeqCst) {
             out.cancelled = true;
             break;
         }
-        for &id in group {
-            if !attempted.insert(id) {
-                continue;
-            }
-            trash_one(dev, id, &mut out).await;
-            on_progress(TrashProgress {
-                done: attempted.len(),
-                total,
-            });
-        }
+        let ids: Vec<u64> = chunk
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|id| attempted.insert(*id))
+            .collect();
+        trash_confirm(dev, &ids, &mut out).await;
+        on_progress(TrashProgress {
+            done: attempted.len(),
+            total,
+        });
     }
     out
 }
@@ -492,21 +579,37 @@ mod tests {
         let run = export(&d, &[1, 2, 3, 4]).await;
         let mut seen = Vec::new();
         let entries = [run.entry(1), run.entry(4), run.entry(2)];
-        let r = trash_verified(&d, &entries, &run.report, &AtomicBool::new(false), |p| {
-            seen.push((p.done, p.total))
-        })
+        let no = AtomicBool::new(false);
+        let r = trash_verified_in(
+            &d,
+            &entries,
+            &run.report,
+            &no,
+            |p| seen.push((p.done, p.total)),
+            1,
+        )
         .await;
         assert!(!r.cancelled);
-        // Up front, then after each entry; the RAW pair counts as two files.
+        // Up front, then after each batch (here: each entry); the RAW pair counts as two files.
         assert_eq!(seen, vec![(0, 4), (1, 4), (3, 4), (4, 4)]);
+
+        // Default batch size: all three entries in one batch.
+        let d = phone();
+        let run = export(&d, &[1, 2, 3, 4]).await;
+        let entries = [run.entry(1), run.entry(4), run.entry(2)];
+        let mut seen = Vec::new();
+        let r = trash_verified(&d, &entries, &run.report, &no, |p| seen.push(p.done)).await;
+        assert_eq!(r.trashed.len(), 4);
+        assert_eq!(seen, vec![0, 4]);
 
         let d = phone();
         let mut seen = Vec::new();
-        let r = trash_items(
+        let r = trash_items_in(
             &d,
             &[vec![1], vec![2, 2], vec![3]],
             &AtomicBool::new(false),
             |p| seen.push((p.done, p.total)),
+            1,
         )
         .await;
         assert_eq!(r.trashed, vec![1, 2, 3]);
@@ -520,11 +623,18 @@ mod tests {
         let cancel = AtomicBool::new(false);
         // Pair first: the cancel set after it must not split anything, B and A stay.
         let entries = [run.entry(4), run.entry(2), run.entry(1)];
-        let r = trash_verified(&d, &entries, &run.report, &cancel, |p| {
-            if p.done == 2 {
-                cancel.store(true, Ordering::SeqCst);
-            }
-        })
+        let r = trash_verified_in(
+            &d,
+            &entries,
+            &run.report,
+            &cancel,
+            |p| {
+                if p.done == 2 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+            1,
+        )
         .await;
         assert!(r.cancelled);
         let mut t = r.trashed.clone();
@@ -535,11 +645,17 @@ mod tests {
 
         let d = phone();
         let cancel = AtomicBool::new(false);
-        let r = trash_items(&d, &[vec![2], vec![1], vec![3]], &cancel, |p| {
-            if p.done == 1 {
-                cancel.store(true, Ordering::SeqCst);
-            }
-        })
+        let r = trash_items_in(
+            &d,
+            &[vec![2], vec![1], vec![3]],
+            &cancel,
+            |p| {
+                if p.done == 1 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+            1,
+        )
         .await;
         assert!(r.cancelled);
         assert_eq!(r.trashed, vec![2]);
@@ -548,11 +664,17 @@ mod tests {
         // A cancel while the RAW pair is in progress never splits it.
         let d = phone();
         let cancel = AtomicBool::new(false);
-        let r = trash_items(&d, &[vec![3, 4], vec![1]], &cancel, |p| {
-            if p.done == 1 {
-                cancel.store(true, Ordering::SeqCst);
-            }
-        })
+        let r = trash_items_in(
+            &d,
+            &[vec![3, 4], vec![1]],
+            &cancel,
+            |p| {
+                if p.done == 2 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+            1,
+        )
         .await;
         assert!(r.cancelled);
         assert_eq!(d.trashed_ids(), vec![3, 4]);

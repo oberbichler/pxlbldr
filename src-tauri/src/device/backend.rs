@@ -136,4 +136,16 @@ impl Device for AnyDevice {
     async fn is_trashed(&self, id: u64) -> Result<bool, DeviceError> {
         delegate!(self, d => d.is_trashed(id).await)
     }
+
+    async fn stat_hash_many(&self, paths: &[&str]) -> Vec<Result<RemoteFileInfo, DeviceError>> {
+        delegate!(self, d => d.stat_hash_many(paths).await)
+    }
+
+    async fn trash_many(&self, ids: &[u64]) -> Result<(), DeviceError> {
+        delegate!(self, d => d.trash_many(ids).await)
+    }
+
+    async fn remaining(&self, ids: &[u64]) -> Result<std::collections::HashSet<u64>, DeviceError> {
+        delegate!(self, d => d.remaining(ids).await)
+    }
 }
