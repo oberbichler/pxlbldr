@@ -346,7 +346,7 @@ export default function App() {
               width={prefs.sidebarWidth}
               serial={libSerial} deviceName={view.label} devices={devices}
               switchLocked={flow !== null} onSwitch={switchTo} indicator={ind}
-              entries={entries} visibleCount={visible.length}
+              entries={entries} visibleCount={visible.length} storage={library?.storage ?? null}
               photos={prefs.photos} videos={prefs.videos} disabledSources={disabledSources}
               disabledYears={disabledYears}
               onDisabledYears={(off) => setPrefs((p) => ({ ...p, disabledYears: [...off].sort() }))}

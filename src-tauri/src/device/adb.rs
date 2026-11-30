@@ -1,11 +1,11 @@
 //! adb binary location, `adb devices -l` parsing, and the CLI `AdbDevice` backend.
 use super::common::{
-    TRASH_PARALLEL, check_content_output, classify, is_trashed_cmd, list_media_cmd,
-    media_thumbnail_cmd, parse_is_trashed, parse_media_listing, parse_remaining, parse_stat_hash,
-    parse_stat_hash_many, read_head_cmd, remaining_cmd, stat_hash_cmd, stat_hash_many_cmd,
-    trash_cmd, validate_media_thumb,
+    STORAGE_CMD, TRASH_PARALLEL, check_content_output, classify, is_trashed_cmd, list_media_cmd,
+    media_thumbnail_cmd, parse_df, parse_is_trashed, parse_media_listing, parse_remaining,
+    parse_stat_hash, parse_stat_hash_many, read_head_cmd, remaining_cmd, stat_hash_cmd,
+    stat_hash_many_cmd, trash_cmd, validate_media_thumb,
 };
-use super::{Device, DeviceError, DeviceInfo, DeviceState, RawMedia, RemoteFileInfo};
+use super::{Device, DeviceError, DeviceInfo, DeviceState, RawMedia, RemoteFileInfo, StorageInfo};
 use futures_util::{StreamExt, stream};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -147,6 +147,10 @@ impl Device for AdbDevice {
             .collect()
             .await;
         results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
+    }
+
+    async fn storage(&self) -> Result<StorageInfo, DeviceError> {
+        parse_df(&self.shell(STORAGE_CMD).await?.0)
     }
 
     async fn remaining(&self, ids: &[u64]) -> Result<HashSet<u64>, DeviceError> {

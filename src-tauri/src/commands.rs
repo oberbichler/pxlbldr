@@ -9,7 +9,9 @@
 //! - Unknown entry ids fail the whole request before anything is done on the phone.
 //! - Exports and trash runs exclude each other; only one of each at a time.
 use crate::details::{DETAILS_HEAD_BYTES, MediaDetails, details_from_head};
-use crate::device::{AnyDevice, Backend, Device, DeviceError, DeviceInfo, DeviceState, RawMedia};
+use crate::device::{
+    AnyDevice, Backend, Device, DeviceError, DeviceInfo, DeviceState, RawMedia, StorageInfo,
+};
 use crate::export::plan::{create_export_dir, plan_targets};
 use crate::export::run::{ExportReport, FileOutcome, run_export};
 use crate::export::template::{self, Sample, TokenGroup};
@@ -74,6 +76,8 @@ pub struct Library {
     pub total_size: u64,
     /// How the phone was reached: `"adb-server"` (socket) or `"adb-cli"` (fallback).
     pub transport: &'static str,
+    /// Phone storage (user-data partition); `None` when it could not be read.
+    pub storage: Option<StorageInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -431,6 +435,7 @@ pub async fn load_library(state: State<'_, AppState>, serial: String) -> Result<
         total_size,
         entries: entries.clone(),
         transport: backend.name(),
+        storage: dev.storage().await.ok(),
     };
     *lock(&state.session) = Some(Arc::new(Session {
         serial,
@@ -1071,9 +1076,14 @@ mod tests {
             total_count: 0,
             total_size: 5,
             transport: "adb-server",
+            storage: Some(StorageInfo {
+                total_bytes: 10,
+                free_bytes: 4,
+            }),
         })
         .unwrap();
         assert_eq!(lib["totalSize"], 5);
+        assert_eq!(lib["storage"]["freeBytes"], 4);
         assert_eq!(lib["transport"], "adb-server");
         assert!(lib.get("totalCount").is_some());
     }

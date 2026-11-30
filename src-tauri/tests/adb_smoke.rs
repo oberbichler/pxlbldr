@@ -433,6 +433,36 @@ async fn usb_smoke_then_server_parity() {
     speeds("adb-server", &s, &b).await;
 }
 
+/// Read-only: `df -k /data` gives a plausible user-data partition on every backend.
+async fn check_storage<D: Device>(dev: &D) {
+    let s = dev.storage().await.expect("storage");
+    println!(
+        "storage: total {} GB, free {} GB",
+        s.total_bytes / 1_000_000_000,
+        s.free_bytes / 1_000_000_000
+    );
+    assert!(s.total_bytes > 8_000_000_000, "implausibly small: {s:?}");
+    assert!(s.free_bytes <= s.total_bytes);
+}
+
+#[tokio::test]
+#[ignore]
+async fn cli_storage() {
+    check_storage(&cli()).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn server_storage() {
+    check_storage(&srv()).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn usb_storage() {
+    check_storage(&usb_dev()).await;
+}
+
 /// WRITES to the phone: moves ONE probe image to the Android trash via the adb-server backend.
 /// Runs only when PXLBLDR_TRASH_PROBE_ID is set, and refuses unless that id's path is the
 /// controller-pushed probe file `/storage/emulated/0/Pictures/pxlbldr-probe.jpg`.

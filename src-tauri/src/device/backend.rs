@@ -137,6 +137,10 @@ impl Device for AnyDevice {
         delegate!(self, d => d.is_trashed(id).await)
     }
 
+    async fn storage(&self) -> Result<super::StorageInfo, DeviceError> {
+        delegate!(self, d => d.storage().await)
+    }
+
     async fn stat_hash_many(&self, paths: &[&str]) -> Vec<Result<RemoteFileInfo, DeviceError>> {
         delegate!(self, d => d.stat_hash_many(paths).await)
     }

@@ -42,6 +42,8 @@ export interface Library {
   totalSize: number;
   /** How the phone was reached (adb server socket or adb CLI fallback). */
   transport: "adb-server" | "usb" | "adb-cli";
+  /** Phone user-data partition; `null` when it could not be read. */
+  storage: { totalBytes: number; freeBytes: number } | null;
 }
 
 export interface Progress {
