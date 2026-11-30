@@ -3,10 +3,12 @@ use super::plan::{PlannedFile, split_ext};
 use crate::device::{Device, DeviceError, RemoteFileInfo};
 use sha2::{Digest, Sha256};
 use std::io::{ErrorKind, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use tokio::sync::{OnceCell, watch};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileOutcome {
@@ -75,6 +77,14 @@ pub const MAX_CONSECUTIVE_DISCONNECTS: usize = 5;
 pub const CANCELLED: &str = "Abgebrochen";
 /// Minimum time between two in-file byte progress events.
 const BYTE_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+/// Files exported at the same time. Per small file the phone side dominates (shell and pull
+/// start-up); running several overlaps that latency. Big files are bandwidth-bound anyway.
+pub const EXPORT_CONCURRENCY: usize = 4;
+/// Files per `stat_hash_many` shell call (keeps the command well below adb's limits).
+const HASH_BATCH: usize = 32;
+/// Listed bytes per `stat_hash_many` call: a big video is hashed on its own so the small files
+/// next to it do not wait for it.
+const HASH_BATCH_BYTES: u64 = 256 << 20;
 
 fn device_reason(e: &DeviceError) -> String {
     match e {
@@ -193,6 +203,15 @@ async fn hash_file_async(path: PathBuf, sync: bool) -> std::io::Result<(u64, Str
         .map_err(std::io::Error::other)?
 }
 
+/// Serializes the final no-clobber renames of all files running at once: the fallback for
+/// filesystems without RENAME_EXCL checks and renames in two steps, so two files of this
+/// process must never interleave there (one could otherwise replace the other).
+static RENAME_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Pull → verify size+sha256 → set mtime → no-clobber rename (with `_N` retry) → read back.
 async fn export_one<D: Device>(
     dev: &D,
@@ -253,28 +272,39 @@ async fn export_one<D: Device>(
     }
 
     let (stem, ext) = split_ext(name);
-    let mut placed = None;
-    for n in 0..=MAX_SUFFIX {
-        let candidate = if n == 0 {
-            name.to_string()
-        } else {
-            format!("{stem}_{n}{ext}")
-        };
-        match rename_no_clobber(&partial, &dir.join(&candidate)) {
-            Ok(()) => {
-                placed = Some(candidate);
-                break;
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                remove_quiet(&partial);
-                return Err(io_reason(&e));
+    let placed = {
+        let _serial = lock(&RENAME_LOCK);
+        let mut placed = Ok(None);
+        for n in 0..=MAX_SUFFIX {
+            let candidate = if n == 0 {
+                name.to_string()
+            } else {
+                format!("{stem}_{n}{ext}")
+            };
+            match rename_no_clobber(&partial, &dir.join(&candidate)) {
+                Ok(()) => {
+                    placed = Ok(Some(candidate));
+                    break;
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    placed = Err(e);
+                    break;
+                }
             }
         }
-    }
-    let Some(final_name) = placed else {
-        remove_quiet(&partial);
-        return Err("Zieldatei existiert bereits".to_string());
+        placed
+    };
+    let final_name = match placed {
+        Ok(Some(n)) => n,
+        Ok(None) => {
+            remove_quiet(&partial);
+            return Err("Zieldatei existiert bereits".to_string());
+        }
+        Err(e) => {
+            remove_quiet(&partial);
+            return Err(io_reason(&e));
+        }
     };
     let final_abs = dir.join(&final_name);
     #[cfg(test)]
@@ -283,7 +313,9 @@ async fn export_one<D: Device>(
     // From here on the final file is ours; any failure removes it again.
     let verified = async {
         // Make the new directory entry durable.
-        sync_dir(&dir).map_err(|e| io_reason(&e))?;
+        sync_dir_async(dir.clone())
+            .await
+            .map_err(|e| io_reason(&e))?;
         // Read back from the final location: only this proves the copy is intact.
         let (size, sha) = hash_file_async(final_abs.clone(), false)
             .await
@@ -314,14 +346,23 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     sync_file(&std::fs::File::open(dir)?)
 }
 
+/// `sync_dir` on a blocking thread (F_FULLFSYNC takes milliseconds; other files keep going).
+async fn sync_dir_async(dir: PathBuf) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || sync_dir(&dir))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
 /// Local mtime within ±2 s of the remote mtime (FAT/exFAT have 2 s resolution).
 fn mtime_matches(p: &Path, mtime_s: i64) -> std::io::Result<bool> {
     let local = crate::fsutil::mtime_secs(&std::fs::symlink_metadata(p)?)?;
     Ok((local - mtime_s).abs() <= 2)
 }
 
-fn append_manifest(
-    manifest: &mut std::fs::File,
+/// Appends one line for a verified file and syncs the manifest before returning. Lines of
+/// files finishing at the same time are serialized by the lock (one whole line each).
+async fn append_manifest(
+    manifest: &Arc<Mutex<std::fs::File>>,
     f: &PlannedFile,
     done: &Done,
     info: &RemoteFileInfo,
@@ -337,14 +378,23 @@ fn append_manifest(
     };
     let mut buf = serde_json::to_vec(&line).map_err(std::io::Error::other)?;
     buf.push(b'\n');
-    manifest.write_all(&buf)?;
-    sync_file(manifest)
+    let manifest = Arc::clone(manifest);
+    tokio::task::spawn_blocking(move || {
+        let mut m = lock(&manifest);
+        m.write_all(&buf)?;
+        sync_file(&m)
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
-/// Exports `files` into `export_dir`. `on_progress` gets an event at the start, after every
-/// file and — at most every 100 ms — while a file is being copied (`bytes_done` then
-/// includes the bytes of the current file so far). Cancelling stops before the next file, or
-/// aborts the current copy: that file is reported `Failed` (`CANCELLED`), its partial removed.
+/// Exports `files` into `export_dir`, up to `EXPORT_CONCURRENCY` files at a time. Phone
+/// hashes are fetched ahead in batches (`stat_hash_many`). `on_progress` gets an event at the
+/// start, after every file and — at most every 100 ms — while files are being copied
+/// (`bytes_done` then includes the bytes of all running files so far). Cancelling starts no
+/// further file and aborts the running copies: those files are reported `Failed`
+/// (`CANCELLED`), their partials removed; files not started are not in `results`.
+/// `results` are in the order of `files`.
 pub async fn run_export<D: Device>(
     dev: &D,
     files: Vec<PlannedFile>,
@@ -357,10 +407,289 @@ pub async fn run_export<D: Device>(
         files,
         export_dir,
         cancel,
-        BYTE_PROGRESS_INTERVAL,
+        Tuning {
+            concurrency: EXPORT_CONCURRENCY,
+            byte_interval: BYTE_PROGRESS_INTERVAL,
+        },
         on_progress,
     )
     .await
+}
+
+/// `run_export` with an explicit number of files at a time (for speed comparisons).
+#[doc(hidden)]
+pub async fn run_export_concurrency<D: Device>(
+    dev: &D,
+    files: Vec<PlannedFile>,
+    export_dir: &Path,
+    cancel: &AtomicBool,
+    concurrency: usize,
+    on_progress: impl FnMut(Progress) + Send,
+) -> ExportReport {
+    run_export_with(
+        dev,
+        files,
+        export_dir,
+        cancel,
+        Tuning {
+            concurrency,
+            byte_interval: BYTE_PROGRESS_INTERVAL,
+        },
+        on_progress,
+    )
+    .await
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Tuning {
+    /// Files exported at the same time (at least 1).
+    concurrency: usize,
+    /// Minimum time between two byte progress events.
+    byte_interval: Duration,
+}
+
+/// Progress bookkeeping shared by all running files (and their byte callbacks).
+struct Meter<F> {
+    on_progress: F,
+    /// Last emitted state; `bytes_done` only ever grows.
+    progress: Progress,
+    /// Sum of the listed sizes of finished files.
+    finished_bytes: u64,
+    /// Running files: (index, bytes copied so far, capped at the listed size).
+    running: Vec<(usize, u64)>,
+    /// Time of the last event of any kind (byte events are throttled against it).
+    last_emit: Instant,
+}
+
+impl<F: FnMut(Progress)> Meter<F> {
+    fn emit(&mut self, current: &str) {
+        let now = self.finished_bytes + self.running.iter().map(|r| r.1).sum::<u64>();
+        let p = &mut self.progress;
+        p.bytes_done = p.bytes_done.max(now).min(p.bytes_total);
+        p.current = current.to_string();
+        (self.on_progress)(p.clone());
+        self.last_emit = Instant::now();
+    }
+
+    fn start(&mut self, i: usize) {
+        self.running.push((i, 0));
+    }
+
+    fn bytes(&mut self, i: usize, n: u64, f: &PlannedFile, interval: Duration) {
+        if let Some(r) = self.running.iter_mut().find(|r| r.0 == i) {
+            r.1 = r.1.max(n.min(f.size));
+        }
+        if self.last_emit.elapsed() < interval {
+            return;
+        }
+        self.emit(&f.remote_path);
+    }
+
+    /// File `i` is done (whatever the outcome): its full listed size counts as done.
+    fn finish(&mut self, i: usize, f: &PlannedFile) {
+        self.running.retain(|r| r.0 != i);
+        self.finished_bytes += f.size;
+        self.progress.done += 1;
+        self.emit(&f.remote_path);
+    }
+}
+
+/// Which file starts next, and why starting stopped.
+struct Sched {
+    next: usize,
+    /// Lost-connection results in a row (in completion order).
+    disconnects: usize,
+    cancelled: bool,
+    cut_off: bool,
+    /// One slot per planned file; `None` = not started.
+    results: Vec<Option<FileOutcome>>,
+}
+
+/// Phone hashes, fetched in batches of up to `HASH_BATCH` files / `HASH_BATCH_BYTES`.
+struct Hashes {
+    batches: Vec<Range<usize>>,
+    /// Per batch, once fetched: per file the info, or `None` if the batch had no usable
+    /// result for it (then that file asks the phone on its own).
+    cells: Vec<OnceCell<Vec<Option<RemoteFileInfo>>>>,
+    batch_of: Vec<usize>,
+}
+
+impl Hashes {
+    fn new(files: &[PlannedFile]) -> Self {
+        let mut batches = Vec::new();
+        let mut start = 0;
+        let mut bytes = 0u64;
+        for (i, f) in files.iter().enumerate() {
+            // A large file gets a batch of its own so it does not hold up small ones.
+            if i > start && (i - start >= HASH_BATCH || bytes + f.size > HASH_BATCH_BYTES) {
+                batches.push(start..i);
+                start = i;
+                bytes = 0;
+            }
+            bytes += f.size;
+        }
+        if start < files.len() {
+            batches.push(start..files.len());
+        }
+        let mut batch_of = vec![0; files.len()];
+        for (k, r) in batches.iter().enumerate() {
+            batch_of[r.clone()].fill(k);
+        }
+        Hashes {
+            cells: batches.iter().map(|_| OnceCell::new()).collect(),
+            batches,
+            batch_of,
+        }
+    }
+}
+
+struct Run<'a, D, F> {
+    dev: &'a D,
+    files: &'a [PlannedFile],
+    export_dir: &'a Path,
+    cancel: &'a AtomicBool,
+    byte_interval: Duration,
+    sched: Mutex<Sched>,
+    meter: Mutex<Meter<F>>,
+    manifest: Arc<Mutex<std::fs::File>>,
+    hashes: Hashes,
+    /// Index of the next file to start (lets the hash prefetch stay one batch ahead).
+    started: watch::Sender<usize>,
+}
+
+impl<D: Device, F: FnMut(Progress) + Send> Run<'_, D, F> {
+    /// Batch `k` of phone hashes; the first caller fetches it, others wait for that result.
+    async fn batch(&self, k: usize) -> &[Option<RemoteFileInfo>] {
+        self.hashes.cells[k]
+            .get_or_init(|| async {
+                let range = self.hashes.batches[k].clone();
+                let paths: Vec<&str> = self.files[range.clone()]
+                    .iter()
+                    .map(|f| f.remote_path.as_str())
+                    .collect();
+                let mut got: Vec<Option<RemoteFileInfo>> = self
+                    .dev
+                    .stat_hash_many(&paths)
+                    .await
+                    .into_iter()
+                    .map(Result::ok)
+                    .collect();
+                // A backend answering with the wrong count: ask per file instead.
+                if got.len() != range.len() {
+                    got = vec![None; range.len()];
+                }
+                got
+            })
+            .await
+    }
+
+    /// Phone size, mtime and sha256 of file `i`: from its batch, else asked on its own (a
+    /// failure for one path in a batch must only fail that file, with its own reason).
+    async fn info(&self, i: usize) -> Result<RemoteFileInfo, DeviceError> {
+        let k = self.hashes.batch_of[i];
+        let start = self.hashes.batches[k].start;
+        let pre = until_cancelled(self.cancel, async {
+            Ok(self.batch(k).await[i - start].clone())
+        })
+        .await?;
+        match pre {
+            Some(info) => Ok(info),
+            None => {
+                until_cancelled(self.cancel, self.dev.stat_hash(&self.files[i].remote_path)).await
+            }
+        }
+    }
+
+    /// Fetches hash batches ahead of the files being started (at most one batch ahead).
+    async fn prefetch(&self) {
+        let mut started = self.started.subscribe();
+        for k in 0..self.hashes.batches.len() {
+            let need = k
+                .checked_sub(1)
+                .map_or(0, |prev| self.hashes.batches[prev].start);
+            if started.wait_for(|&n| n >= need).await.is_err() {
+                return;
+            }
+            let stopped = {
+                let s = lock(&self.sched);
+                s.cancelled || s.cut_off
+            };
+            if stopped || self.cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = until_cancelled(self.cancel, async {
+                self.batch(k).await;
+                Ok(())
+            })
+            .await;
+        }
+    }
+
+    async fn export_file(&self, i: usize) -> FileOutcome {
+        let f = &self.files[i];
+        let info = match self.info(i).await {
+            Ok(info) => info,
+            Err(e) => {
+                return FileOutcome::Failed {
+                    reason: device_reason(&e),
+                };
+            }
+        };
+        let on_bytes = |n: u64| lock(&self.meter).bytes(i, n, f, self.byte_interval);
+        match export_one(self.dev, f, &info, self.export_dir, &on_bytes, self.cancel).await {
+            Err(reason) => FileOutcome::Failed { reason },
+            Ok(done) => match append_manifest(&self.manifest, f, &done, &info).await {
+                Ok(()) => FileOutcome::Verified {
+                    remote_path: f.remote_path.clone(),
+                    rel_target: done.rel_target,
+                    sha256: done.sha256,
+                    size: info.size,
+                },
+                Err(e) => FileOutcome::Failed {
+                    reason: format!("Manifest konnte nicht geschrieben werden: {e}"),
+                },
+            },
+        }
+    }
+
+    /// One worker: starts the next file until there is none, the user cancelled or the
+    /// connection is considered lost.
+    async fn lane(&self) {
+        loop {
+            let i = {
+                let mut s = lock(&self.sched);
+                if s.next >= self.files.len() || s.cancelled || s.cut_off {
+                    break;
+                }
+                if self.cancel.load(Ordering::SeqCst) {
+                    s.cancelled = true;
+                    break;
+                }
+                if s.disconnects >= MAX_CONSECUTIVE_DISCONNECTS {
+                    // The phone is gone: do not call adb thousands more times.
+                    s.cut_off = true;
+                    break;
+                }
+                s.next += 1;
+                s.next - 1
+            };
+            self.started.send_modify(|n| *n = (*n).max(i + 1));
+            lock(&self.meter).start(i);
+            let outcome = self.export_file(i).await;
+            {
+                let mut s = lock(&self.sched);
+                match &outcome {
+                    FileOutcome::Failed { reason } if reason == CONNECTION_LOST => {
+                        s.disconnects += 1
+                    }
+                    FileOutcome::Failed { reason } if reason == CANCELLED => s.cancelled = true,
+                    _ => s.disconnects = 0,
+                }
+                s.results[i] = Some(outcome);
+            }
+            lock(&self.meter).finish(i, &self.files[i]);
+        }
+    }
 }
 
 async fn run_export_with<D: Device>(
@@ -368,12 +697,9 @@ async fn run_export_with<D: Device>(
     files: Vec<PlannedFile>,
     export_dir: &Path,
     cancel: &AtomicBool,
-    byte_interval: Duration,
+    tuning: Tuning,
     on_progress: impl FnMut(Progress) + Send,
 ) -> ExportReport {
-    // Shared with the in-file byte callback (which must be `Fn + Sync`).
-    let on_progress = Mutex::new(on_progress);
-    let emit = |p: Progress| (on_progress.lock().unwrap_or_else(|e| e.into_inner()))(p);
     let mut report = ExportReport {
         export_id: export_dir
             .file_name()
@@ -386,17 +712,23 @@ async fn run_export_with<D: Device>(
         manifest_finalized: false,
     };
     // Total from the listed sizes, known up front so the progress bar is meaningful.
-    let mut progress = Progress {
-        done: 0,
-        total: files.len(),
-        bytes_done: 0,
-        bytes_total: files.iter().map(|f| f.size).sum(),
-        current: String::new(),
+    let mut meter = Meter {
+        on_progress,
+        progress: Progress {
+            done: 0,
+            total: files.len(),
+            bytes_done: 0,
+            bytes_total: files.iter().map(|f| f.size).sum(),
+            current: String::new(),
+        },
+        finished_bytes: 0,
+        running: Vec::new(),
+        last_emit: Instant::now(),
     };
-    emit(progress.clone());
+    meter.emit("");
 
     let manifest_partial = export_dir.join(MANIFEST_PARTIAL);
-    let mut manifest = match std::fs::OpenOptions::new()
+    let manifest = match std::fs::OpenOptions::new()
         .create_new(true)
         .append(true)
         .open(&manifest_partial)
@@ -419,80 +751,72 @@ async fn run_export_with<D: Device>(
         }
     };
 
-    let mut disconnects = 0usize;
-    for f in &files {
-        if cancel.load(Ordering::SeqCst) {
-            report.cancelled = true;
-            break;
-        }
-        if disconnects >= MAX_CONSECUTIVE_DISCONNECTS {
-            // The phone is gone: do not call adb thousands more times. Every file not
-            // attempted is reported as failed (nothing of it was copied).
-            report.connection_lost = true;
-            report.results.push((
-                f.item_id,
-                FileOutcome::Failed {
-                    reason: CONNECTION_LOST.to_string(),
-                },
-            ));
-            progress.done += 1;
-            progress.bytes_done += f.size;
-            continue;
-        }
-        let base = progress.bytes_done;
-        let last_emit = Mutex::new(Instant::now());
-        let on_bytes = |n: u64| {
-            {
-                let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
-                if last.elapsed() < byte_interval {
-                    return;
-                }
-                *last = Instant::now();
+    let run = Run {
+        dev,
+        files: &files,
+        export_dir,
+        cancel,
+        byte_interval: tuning.byte_interval,
+        sched: Mutex::new(Sched {
+            next: 0,
+            disconnects: 0,
+            cancelled: false,
+            cut_off: false,
+            results: vec![None; files.len()],
+        }),
+        meter: Mutex::new(meter),
+        manifest: Arc::new(Mutex::new(manifest)),
+        hashes: Hashes::new(&files),
+        started: watch::Sender::new(0),
+    };
+    let lanes = futures_util::future::join_all((0..tuning.concurrency.max(1)).map(|_| run.lane()));
+    let prefetch = async {
+        run.prefetch().await;
+        std::future::pending::<()>().await
+    };
+    // The prefetch never finishes on its own; it is dropped once every lane is done.
+    tokio::select! {
+        biased;
+        _ = lanes => {}
+        () = prefetch => {}
+    }
+
+    let Run {
+        sched,
+        meter,
+        manifest,
+        ..
+    } = run;
+    let sched = sched.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut meter = meter.into_inner().unwrap_or_else(|e| e.into_inner());
+    // A cancel while files were still running marks the run cancelled even when those files
+    // got past their copy and finished (a cancelled export is never trashed).
+    report.cancelled = sched.cancelled || cancel.load(Ordering::SeqCst);
+    for (f, outcome) in files.iter().zip(sched.results) {
+        match outcome {
+            Some(o) => report.results.push((f.item_id, o)),
+            // Not started after the connection was lost: nothing of it was copied.
+            None if sched.cut_off => {
+                report.connection_lost = true;
+                report.results.push((
+                    f.item_id,
+                    FileOutcome::Failed {
+                        reason: CONNECTION_LOST.to_string(),
+                    },
+                ));
+                meter.progress.done += 1;
+                meter.finished_bytes += f.size;
             }
-            emit(Progress {
-                bytes_done: base + n.min(f.size),
-                current: f.remote_path.clone(),
-                ..progress.clone()
-            });
-        };
-        let outcome = match until_cancelled(cancel, dev.stat_hash(&f.remote_path)).await {
-            Err(e) => FileOutcome::Failed {
-                reason: device_reason(&e),
-            },
-            Ok(info) => match export_one(dev, f, &info, export_dir, &on_bytes, cancel).await {
-                Err(reason) => FileOutcome::Failed { reason },
-                Ok(done) => match append_manifest(&mut manifest, f, &done, &info) {
-                    Ok(()) => FileOutcome::Verified {
-                        remote_path: f.remote_path.clone(),
-                        rel_target: done.rel_target,
-                        sha256: done.sha256,
-                        size: info.size,
-                    },
-                    Err(e) => FileOutcome::Failed {
-                        reason: format!("Manifest konnte nicht geschrieben werden: {e}"),
-                    },
-                },
-            },
-        };
-        let aborted = matches!(&outcome, FileOutcome::Failed { reason } if reason == CANCELLED);
-        match &outcome {
-            FileOutcome::Failed { reason } if reason == CONNECTION_LOST => disconnects += 1,
-            _ => disconnects = 0,
-        }
-        report.results.push((f.item_id, outcome));
-        progress.done += 1;
-        progress.bytes_done += f.size;
-        progress.current = f.remote_path.clone();
-        emit(progress.clone());
-        if aborted {
-            report.cancelled = true;
-            break;
+            // Not started because the user cancelled.
+            None => {}
         }
     }
     if report.connection_lost {
-        emit(progress.clone());
+        let current = meter.progress.current.clone();
+        meter.emit(&current);
     }
 
+    // All appends have completed (each awaited); this closes the manifest file.
     drop(manifest);
     // Every line is already synced; on failure the `.partial` stays readable and the caller
     // sees `manifest_finalized == false`.
@@ -541,6 +865,7 @@ fn rename_checked(from: &Path, to: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::device::fake::{FakeDevice, media};
+    use std::collections::{HashMap, HashSet};
 
     const MTIME: i64 = 1_732_870_000;
 
@@ -607,6 +932,27 @@ mod tests {
         run_export(d, plans, dir, &cancel, |_| {}).await
     }
 
+    /// One file at a time (the order-dependent scenarios of the sequential export).
+    fn seq() -> Tuning {
+        Tuning {
+            concurrency: 1,
+            byte_interval: BYTE_PROGRESS_INTERVAL,
+        }
+    }
+
+    async fn run_seq(d: &FakeDevice, plans: Vec<PlannedFile>, dir: &Path) -> ExportReport {
+        let cancel = AtomicBool::new(false);
+        run_export_with(d, plans, dir, &cancel, seq(), |_| {}).await
+    }
+
+    /// Byte progress on every chunk.
+    fn fast(concurrency: usize) -> Tuning {
+        Tuning {
+            concurrency,
+            byte_interval: Duration::ZERO,
+        }
+    }
+
     fn mtime_of(p: &Path) -> i64 {
         crate::fsutil::mtime_secs(&std::fs::metadata(p).unwrap()).unwrap()
     }
@@ -641,8 +987,10 @@ mod tests {
             assert_eq!(std::fs::read(dir.join(&rel)).unwrap(), want);
             assert_eq!(mtime_of(&dir.join(&rel)), MTIME + n as i64);
         }
-        let lines = manifest_lines(&dir);
+        let mut lines = manifest_lines(&dir);
         assert_eq!(lines.len(), 3);
+        // Lines are in completion order, which may differ from the plan with concurrency.
+        lines.sort_by_key(|l| l["itemId"].as_u64());
         let l = &lines[0];
         assert_eq!(l["itemId"], 1);
         assert_eq!(l["remotePath"], "DCIM/Camera/IMG_1.jpg");
@@ -657,18 +1005,51 @@ mod tests {
         assert!(!dir.join("manifest.jsonl.partial").exists());
         assert!(r.manifest_finalized);
 
-        assert_eq!(progress.len(), 4);
         assert_eq!(progress[0].done, 0);
+        assert_eq!(progress[0].bytes_done, 0);
         assert_eq!(progress[0].total, 3);
-        // Total known up front, constant during the run; done grows per file.
+        // Total known up front, constant during the run; done and bytes only grow.
         assert!(progress.iter().all(|p| p.bytes_total == 30_000));
-        let done: Vec<u64> = progress.iter().map(|p| p.bytes_done).collect();
-        assert_eq!(done, vec![0, 10_000, 20_000, 30_000]);
+        assert!(progress.windows(2).all(|w| w[0].done <= w[1].done));
+        assert!(
+            progress
+                .windows(2)
+                .all(|w| w[0].bytes_done <= w[1].bytes_done)
+        );
+        let mut done: Vec<usize> = progress.iter().map(|p| p.done).collect();
+        done.dedup();
+        assert_eq!(done, vec![0, 1, 2, 3]);
         assert!(!r.connection_lost);
         let last = progress.last().unwrap();
         assert_eq!(last.done, 3);
         assert_eq!(last.bytes_done, 30_000);
         assert_eq!(last.bytes_total, 30_000);
+    }
+
+    /// One file at a time the progress is exactly one step per file.
+    #[tokio::test]
+    async fn sequential_progress_steps_per_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = setup();
+        let mut progress = Vec::new();
+        let cancel = AtomicBool::new(false);
+        // No byte events (they depend on timing): only the start and one per file.
+        let tuning = Tuning {
+            concurrency: 1,
+            byte_interval: Duration::from_secs(3600),
+        };
+        let r = run_export_with(&d, plans, &dir, &cancel, tuning, |p| progress.push(p)).await;
+        assert!(all_verified(&r));
+        assert_eq!(progress.len(), 4);
+        let done: Vec<u64> = progress.iter().map(|p| p.bytes_done).collect();
+        assert_eq!(done, vec![0, 10_000, 20_000, 30_000]);
+        // Manifest in plan order when files run one at a time.
+        let ids: Vec<u64> = manifest_lines(&dir)
+            .iter()
+            .map(|l| l["itemId"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![1, 2, 3]);
     }
 
     #[tokio::test]
@@ -737,7 +1118,7 @@ mod tests {
         let dir = export_dir(&tmp);
         let (d, plans) = setup();
         let cancel = AtomicBool::new(false);
-        let r = run_export(&d, plans, &dir, &cancel, |p| {
+        let r = run_export_with(&d, plans, &dir, &cancel, seq(), |p| {
             if p.done == 1 {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -760,7 +1141,7 @@ mod tests {
         let (d, plans) = setup();
         let cancel = AtomicBool::new(false);
         let mut progress = Vec::new();
-        let r = run_export_with(&d, plans, &dir, &cancel, Duration::ZERO, |p| {
+        let r = run_export_with(&d, plans, &dir, &cancel, fast(EXPORT_CONCURRENCY), |p| {
             progress.push(p)
         })
         .await;
@@ -788,8 +1169,8 @@ mod tests {
         let (d, plans) = setup();
         let cancel = AtomicBool::new(false);
         let mut progress = Vec::new();
-        // Cancel while the second file is half copied.
-        let r = run_export_with(&d, plans, &dir, &cancel, Duration::ZERO, |p| {
+        // Cancel while the second file is half copied (one file at a time).
+        let r = run_export_with(&d, plans, &dir, &cancel, fast(1), |p| {
             if p.bytes_done >= 15_000 {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -868,9 +1249,13 @@ mod tests {
         .await
         .expect("cancel must interrupt the pull");
         assert!(r.cancelled);
-        assert_eq!(r.results.len(), 1);
-        assert!(matches!(&r.results[0].1, FileOutcome::Failed { reason } if reason == CANCELLED));
+        // All three were running at once: every one is interrupted and reported.
+        assert_eq!(r.results.len(), 3);
+        for (_, o) in &r.results {
+            assert!(matches!(o, FileOutcome::Failed { reason } if reason == CANCELLED));
+        }
         assert!(partials(&dir).is_empty());
+        assert_eq!(manifest_lines(&dir).len(), 0);
     }
 
     #[tokio::test]
@@ -895,10 +1280,9 @@ mod tests {
             b"also precious"
         );
         assert_eq!(std::fs::read(dir.join(&want)).unwrap(), bytes(2));
-        assert_eq!(
-            manifest_lines(&dir)[0]["relTarget"],
-            "2026/2026-11-29/IMG_1_2.jpg"
-        );
+        let lines = manifest_lines(&dir);
+        let line = lines.iter().find(|l| l["itemId"] == 1).unwrap();
+        assert_eq!(line["relTarget"], "2026/2026-11-29/IMG_1_2.jpg");
         assert!(partials(&dir).is_empty());
     }
 
@@ -970,7 +1354,8 @@ mod tests {
             planned(3, lit_b, &format!("{day}/.IMG_2.jpg.2.partial")),
             planned(2, "DCIM/x/IMG_2.jpg", &format!("{day}/IMG_2.jpg")),
         ];
-        let r = run(&d, plans, &dir).await;
+        // Items 1 and 3 must be placed before item 2 starts: one file at a time.
+        let r = run_seq(&d, plans, &dir).await;
         assert!(matches!(r.results[0].1, FileOutcome::Verified { .. }));
         assert!(matches!(r.results[1].1, FileOutcome::Verified { .. }));
         let a = dir.join(day).join(".IMG_2.jpg.partial");
@@ -1063,7 +1448,8 @@ mod tests {
             }
             plans.push(planned(i, &remote, &format!("2026/2026-11-29/IMG_{i}.jpg")));
         }
-        let r = run(&d, plans, &dir).await;
+        // "In a row" is in completion order; one at a time that is the plan order.
+        let r = run_seq(&d, plans, &dir).await;
         assert!(!r.connection_lost);
         assert!(matches!(r.results[4].1, FileOutcome::Verified { .. }));
         assert_eq!(r.results.len(), 9);
@@ -1147,5 +1533,349 @@ mod tests {
         let d = FakeDevice::new();
         let cancel = AtomicBool::new(false);
         assert_send(run_export(&d, Vec::new(), Path::new("/x"), &cancel, |_| {}));
+    }
+
+    // ---- Concurrency ----
+
+    /// Device with `n` files (`IMG_<i>.jpg`, distinct content), plans for them; file `i` is
+    /// pulled with `delay(i)` before each chunk.
+    fn many(n: u64, delay: impl Fn(u64) -> Duration) -> (FakeDevice, Vec<PlannedFile>) {
+        let d = FakeDevice::new();
+        let mut plans = Vec::new();
+        for i in 1..=n {
+            let remote = format!("DCIM/Camera/IMG_{i}.jpg");
+            d.add(media(i, &remote), bytes(i as u8 + 1), MTIME + i as i64);
+            d.delay_pull(&remote, delay(i));
+            plans.push(planned(i, &remote, &format!("2026/2026-11-29/IMG_{i}.jpg")));
+        }
+        (d, plans)
+    }
+
+    /// Invariants of every run: results in plan order and each planned file at most once;
+    /// every `Verified` file is on disk with the phone's exact bytes and mtime and its own
+    /// target; no partials; the manifest holds exactly the verified files, each once, with
+    /// the same target and hash.
+    async fn check_consistent(d: &FakeDevice, plans: &[PlannedFile], r: &ExportReport) {
+        let dir = &r.export_dir;
+        let mut plan_ids = plans.iter().map(|p| p.item_id);
+        for (id, _) in &r.results {
+            assert!(
+                plan_ids.any(|p| p == *id),
+                "results not in plan order: {r:?}"
+            );
+        }
+        let mut verified = HashMap::new();
+        let mut targets = HashSet::new();
+        for (id, o) in &r.results {
+            let plan = plans.iter().find(|p| p.item_id == *id).unwrap();
+            if let FileOutcome::Verified {
+                remote_path,
+                rel_target,
+                sha256,
+                size,
+            } = o
+            {
+                let phone = d.read_head(&plan.remote_path, usize::MAX).await.unwrap();
+                assert_eq!(remote_path, &plan.remote_path);
+                assert_eq!(std::fs::read(dir.join(rel_target)).unwrap(), phone);
+                assert_eq!(*sha256, hex::encode(Sha256::digest(&phone)));
+                assert_eq!(*size, phone.len() as u64);
+                // (Not `stat_hash`: tests count those calls.)
+                let listed = d.list_media().await.unwrap();
+                let m = listed.iter().find(|m| m.path == plan.remote_path).unwrap();
+                assert_eq!(mtime_of(&dir.join(rel_target)), m.modified_s);
+                assert!(
+                    targets.insert(rel_target.clone()),
+                    "target twice: {rel_target:?}"
+                );
+                verified.insert(*id, (rel_target.clone(), sha256.clone()));
+            }
+        }
+        // A failed file left no final file (unless another verified file owns that name).
+        for (id, o) in &r.results {
+            let plan = plans.iter().find(|p| p.item_id == *id).unwrap();
+            if matches!(o, FileOutcome::Failed { .. }) {
+                assert!(
+                    !dir.join(&plan.rel_target).exists() || targets.contains(&plan.rel_target),
+                    "failed file {id} left a final file"
+                );
+            }
+        }
+        assert!(partials(dir).is_empty(), "{:?}", partials(dir));
+        assert!(r.manifest_finalized);
+        let lines = manifest_lines(dir);
+        assert_eq!(lines.len(), verified.len(), "{lines:?}");
+        let mut seen = HashSet::new();
+        for l in &lines {
+            let id = l["itemId"].as_u64().unwrap();
+            assert!(seen.insert(id), "manifest line twice for {id}");
+            let (rel, sha) = &verified[&id];
+            assert_eq!(l["relTarget"], rel.to_string_lossy().as_ref());
+            assert_eq!(l["sha256"], sha.as_str());
+        }
+    }
+
+    fn reason_of(r: &ExportReport, id: u64) -> &str {
+        match &r.results.iter().find(|(i, _)| *i == id).unwrap().1 {
+            FileOutcome::Failed { reason } => reason,
+            o => panic!("{id}: {o:?}"),
+        }
+    }
+
+    fn all_verified(r: &ExportReport) -> bool {
+        r.results
+            .iter()
+            .all(|(_, o)| matches!(o, FileOutcome::Verified { .. }))
+    }
+
+    #[tokio::test]
+    async fn out_of_order_completion_keeps_results_and_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        // Earlier files are slower: they finish after later ones.
+        let (d, plans) = many(10, |i| Duration::from_millis(3 * (11 - i)));
+        let r = run(&d, plans.clone(), &dir).await;
+        let ids: Vec<u64> = r.results.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+        assert!(all_verified(&r));
+        check_consistent(&d, &plans, &r).await;
+        let order: Vec<u64> = manifest_lines(&dir)
+            .iter()
+            .map(|l| l["itemId"].as_u64().unwrap())
+            .collect();
+        assert_ne!(order, ids, "files should have finished out of order");
+        let st = d.stats();
+        assert_eq!(st.max_parallel_pulls, EXPORT_CONCURRENCY);
+        // All hashes in one batched call, none per file.
+        assert_eq!(st.stat_hash_many, 1);
+        assert_eq!(st.stat_hash, 0);
+        assert!(!r.cancelled && !r.connection_lost);
+    }
+
+    #[tokio::test]
+    async fn failures_among_concurrent_files_fail_only_those() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = many(8, |i| Duration::from_millis(i % 3 * 4));
+        d.corrupt_pull("DCIM/Camera/IMG_3.jpg");
+        d.fail_stat("DCIM/Camera/IMG_5.jpg");
+        d.fail_pull("DCIM/Camera/IMG_7.jpg");
+        let r = run(&d, plans.clone(), &dir).await;
+        assert_eq!(r.results.len(), 8);
+        assert_eq!(reason_of(&r, 3), "Prüfsumme stimmt nicht überein");
+        assert!(reason_of(&r, 5).starts_with("Kopieren fehlgeschlagen: "));
+        assert_eq!(reason_of(&r, 7), CONNECTION_LOST);
+        for (id, o) in &r.results {
+            if ![3, 5, 7].contains(id) {
+                assert!(matches!(o, FileOutcome::Verified { .. }), "{id}: {o:?}");
+            }
+        }
+        for i in [3, 5, 7] {
+            assert!(!dir.join(format!("2026/2026-11-29/IMG_{i}.jpg")).exists());
+        }
+        check_consistent(&d, &plans, &r).await;
+        assert_eq!(manifest_lines(&dir).len(), 5);
+        // Only the file without a batch result was asked again on its own.
+        assert_eq!(d.stats().stat_hash, 1);
+    }
+
+    #[tokio::test]
+    async fn phone_change_after_prefetch_fails_that_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = many(6, |_| Duration::from_millis(2));
+        // The phone file changes after its hash was fetched (batch prefetch) and before its
+        // pull: the pulled bytes do not match the phone hash.
+        let cancel = AtomicBool::new(false);
+        let changed = AtomicBool::new(false);
+        let r = run_export_with(&d, plans.clone(), &dir, &cancel, fast(4), |p| {
+            if p.done == 1 && !changed.swap(true, Ordering::SeqCst) {
+                d.modify("DCIM/Camera/IMG_6.jpg", bytes(99)[..9_000].to_vec());
+                d.modify("DCIM/Camera/IMG_5.jpg", bytes(98));
+            }
+        })
+        .await;
+        assert_eq!(reason_of(&r, 6), "Größe stimmt nicht überein");
+        assert_eq!(reason_of(&r, 5), "Prüfsumme stimmt nicht überein");
+        assert!(!dir.join("2026/2026-11-29/IMG_5.jpg").exists());
+        assert!(!dir.join("2026/2026-11-29/IMG_6.jpg").exists());
+        check_consistent(&d, &plans, &r).await;
+        assert_eq!(manifest_lines(&dir).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn broken_batch_call_falls_back_to_single_hashes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = many(5, |_| Duration::ZERO);
+        d.fail_stat_many();
+        let r = run(&d, plans.clone(), &dir).await;
+        assert!(all_verified(&r));
+        check_consistent(&d, &plans, &r).await;
+        assert_eq!(d.stats().stat_hash, 5);
+    }
+
+    #[test]
+    fn hash_batches_by_count_and_bytes() {
+        let small = |i: u64| PlannedFile {
+            size: 1 << 20,
+            ..planned(i, "x", "y")
+        };
+        let files: Vec<PlannedFile> = (0..70).map(small).collect();
+        let h = Hashes::new(&files);
+        assert_eq!(h.batches, vec![0..32, 32..64, 64..70]);
+        assert_eq!(h.batch_of[31], 0);
+        assert_eq!(h.batch_of[32], 1);
+        assert_eq!(h.batch_of[69], 2);
+        // A big video gets a batch of its own; small files around it are not held up.
+        let mut files: Vec<PlannedFile> = (0..6).map(small).collect();
+        files[3].size = 2 << 30;
+        let h = Hashes::new(&files);
+        assert_eq!(h.batches, vec![0..3, 3..4, 4..6]);
+        assert!(Hashes::new(&[]).batches.is_empty());
+    }
+
+    #[tokio::test]
+    async fn many_files_use_one_batch_call_per_32() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = many(70, |_| Duration::ZERO);
+        let r = run(&d, plans.clone(), &dir).await;
+        assert_eq!(r.results.len(), 70);
+        assert!(all_verified(&r));
+        check_consistent(&d, &plans, &r).await;
+        assert_eq!(d.stats().stat_hash_many, 3);
+        assert_eq!(d.stats().stat_hash, 0);
+    }
+
+    #[tokio::test]
+    async fn cancel_mid_run_aborts_running_files_and_leaves_no_partials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = many(12, |_| Duration::from_millis(5));
+        let cancel = AtomicBool::new(false);
+        let mut progress = Vec::new();
+        let r = run_export_with(&d, plans.clone(), &dir, &cancel, fast(4), |p| {
+            if p.bytes_done >= 25_000 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            progress.push(p);
+        })
+        .await;
+        assert!(r.cancelled);
+        let cancelled: Vec<u64> = r
+            .results
+            .iter()
+            .filter(|(_, o)| matches!(o, FileOutcome::Failed { reason } if reason == CANCELLED))
+            .map(|(id, _)| *id)
+            .collect();
+        assert!(!cancelled.is_empty(), "{r:?}");
+        // Nothing started after the cancel; started files are each reported once.
+        assert!(r.results.len() < 12, "{}", r.results.len());
+        assert_eq!(r.results.len(), d.stats().pulls);
+        for id in &cancelled {
+            assert!(!dir.join(format!("2026/2026-11-29/IMG_{id}.jpg")).exists());
+        }
+        check_consistent(&d, &plans, &r).await;
+        let last = progress.last().unwrap();
+        assert_eq!(last.done, r.results.len());
+        assert!(last.bytes_done <= last.bytes_total);
+    }
+
+    #[tokio::test]
+    async fn disconnect_cutoff_with_concurrency() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = many(20, |_| Duration::ZERO);
+        for p in &plans {
+            d.fail_pull(&p.remote_path);
+        }
+        let mut progress = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let r = run_export(&d, plans.clone(), &dir, &cancel, |p| progress.push(p)).await;
+        assert!(r.connection_lost);
+        assert!(!r.cancelled);
+        assert_eq!(r.results.len(), 20);
+        for (_, o) in &r.results {
+            assert_eq!(
+                o,
+                &FileOutcome::Failed {
+                    reason: CONNECTION_LOST.into()
+                }
+            );
+        }
+        // Only files already running when the 5th failure in a row came in were started.
+        let pulls = d.stats().pulls;
+        assert!(
+            (MAX_CONSECUTIVE_DISCONNECTS..MAX_CONSECUTIVE_DISCONNECTS + EXPORT_CONCURRENCY)
+                .contains(&pulls),
+            "{pulls}"
+        );
+        let last = progress.last().unwrap();
+        assert_eq!(last.done, 20);
+        assert_eq!(last.bytes_done, last.bytes_total);
+        check_consistent(&d, &plans, &r).await;
+    }
+
+    #[tokio::test]
+    async fn progress_is_monotonic_counts_running_files_and_ends_at_totals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(&tmp);
+        let (d, plans) = many(12, |i| Duration::from_millis(i % 4 + 1));
+        let paths: HashSet<String> = plans.iter().map(|p| p.remote_path.clone()).collect();
+        let cancel = AtomicBool::new(false);
+        let mut progress: Vec<Progress> = Vec::new();
+        let r = run_export_with(&d, plans.clone(), &dir, &cancel, fast(4), |p| {
+            progress.push(p)
+        })
+        .await;
+        assert!(all_verified(&r));
+        for w in progress.windows(2) {
+            assert!(w[0].done <= w[1].done, "{w:?}");
+            assert!(w[0].bytes_done <= w[1].bytes_done, "{w:?}");
+        }
+        for p in &progress {
+            assert!(p.done <= p.total && p.bytes_done <= p.bytes_total, "{p:?}");
+            assert_eq!((p.total, p.bytes_total), (12, 120_000));
+            assert!(p.current.is_empty() || paths.contains(&p.current), "{p:?}");
+        }
+        // Bytes of several running files count before any file finished.
+        assert!(
+            progress
+                .iter()
+                .any(|p| p.done == 0 && p.bytes_done > 10_000),
+            "{progress:?}"
+        );
+        let last = progress.last().unwrap();
+        assert_eq!((last.done, last.bytes_done), (12, 120_000));
+        check_consistent(&d, &plans, &r).await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_target_collisions_never_overwrite() {
+        // Several orders of completion; every one must keep all files distinct and intact.
+        for slow in 1..=4u64 {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = export_dir(&tmp);
+            let day = dir.join("2026/2026-11-29");
+            std::fs::create_dir_all(&day).unwrap();
+            std::fs::write(day.join("IMG.jpg"), b"precious").unwrap();
+            let d = FakeDevice::new();
+            let mut plans = Vec::new();
+            // 1 wants IMG.jpg (taken) → IMG_1.jpg, which is 2's own target, and so on.
+            let targets = ["IMG.jpg", "IMG_1.jpg", "IMG_2.jpg", "IMG_1_1.jpg"];
+            for (i, rel) in (1u64..).zip(targets) {
+                let remote = format!("DCIM/a/{i}.jpg");
+                d.add(media(i, &remote), bytes(i as u8 + 10), MTIME);
+                let ms = if i == slow { 6 } else { 1 };
+                d.delay_pull(&remote, Duration::from_millis(ms));
+                plans.push(planned(i, &remote, &format!("2026/2026-11-29/{rel}")));
+            }
+            let r = run(&d, plans.clone(), &dir).await;
+            assert_eq!(std::fs::read(day.join("IMG.jpg")).unwrap(), b"precious");
+            assert!(all_verified(&r), "{r:?}");
+            check_consistent(&d, &plans, &r).await;
+            assert_eq!(std::fs::read_dir(&day).unwrap().count(), 5);
+        }
     }
 }

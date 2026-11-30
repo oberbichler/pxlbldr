@@ -104,29 +104,66 @@ pub(crate) fn parse_remaining(out: &str) -> Result<std::collections::HashSet<u64
     Ok(ids)
 }
 
-/// Separator line between the per-file sections of `stat_hash_many_cmd`.
-const SECTION: &str = "@@pxlbldr@@";
+/// Output lines of `stat_hash_many_cmd`: one mark per path, then separators.
+const PRESENT: &str = "@@pxlbldr:y@@";
+const MISSING: &str = "@@pxlbldr:n@@";
+const PART: &str = "@@pxlbldr:part@@";
 
-/// `stat_hash_cmd` for several files in one shell call; a missing file leaves its section
-/// without output (parsed as an error for that file only).
+/// `stat_hash_cmd` for several files with ONE `stat` and ONE `sha256sum` process: starting a
+/// process costs ~40 ms on the phone, hashing a small photo ~2 ms. The shell builtin `[ -f ]`
+/// first marks each path present or missing; only present ones are passed on, in order, and
+/// `sha256sum -b` prints hashes without file names. Output: marks, `PART`, one stat line per
+/// present file, `PART`, one hash line per present file.
 pub(crate) fn stat_hash_many_cmd(paths: &[&str]) -> String {
     let list: Vec<String> = paths.iter().map(|p| shell_quote(p)).collect();
     format!(
-        "for f in {}; do echo {SECTION}; stat -c %s:%Y \"$f\" && sha256sum \"$f\"; done 2>/dev/null; true",
+        "set --; for f in {}; do if [ -f \"$f\" ]; then echo {PRESENT}; set -- \"$@\" \"$f\"; \
+         else echo {MISSING}; fi; done; echo {PART}; if [ $# -gt 0 ]; then \
+         stat -c %s:%Y -- \"$@\" 2>/dev/null; echo {PART}; sha256sum -b -- \"$@\" 2>/dev/null; \
+         else echo {PART}; fi; true",
         list.join(" ")
     )
 }
 
+/// One result per path, in order. The stat and hash lines are matched to the present paths by
+/// position, so their counts must be exact: if any file vanished or could not be read between
+/// the check and `stat`/`sha256sum`, the whole batch is an error (callers then ask per file)
+/// rather than ever pairing a hash with the wrong file.
 pub(crate) fn parse_stat_hash_many(
     out: &str,
     n: usize,
 ) -> Vec<Result<RemoteFileInfo, DeviceError>> {
-    let sections: Vec<&str> = out.split(&format!("{SECTION}\n")).skip(1).collect();
-    if sections.len() != n {
-        let e = format!("expected {n} stat sections, got {}", sections.len());
-        return (0..n).map(|_| Err(DeviceError::Parse(e.clone()))).collect();
+    let all_err = |e: String| (0..n).map(|_| Err(DeviceError::Parse(e.clone()))).collect();
+    let lines: Vec<&str> = out
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut parts = lines.split(|l| *l == PART);
+    let (Some(marks), Some(stats), Some(hashes), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return all_err(format!("unexpected stat/sha256sum output: {out:?}"));
+    };
+    if marks.len() != n || marks.iter().any(|m| *m != PRESENT && *m != MISSING) {
+        return all_err(format!("expected {n} file marks, got {}", marks.len()));
     }
-    sections.into_iter().map(parse_stat_hash).collect()
+    let present = marks.iter().filter(|m| **m == PRESENT).count();
+    if stats.len() != present || hashes.len() != present {
+        return all_err(format!(
+            "expected {present} stat and hash lines, got {} and {}",
+            stats.len(),
+            hashes.len()
+        ));
+    }
+    let mut found = stats.iter().zip(hashes);
+    marks
+        .iter()
+        .map(|m| match (*m == PRESENT).then(|| found.next()).flatten() {
+            Some((stat, hash)) => parse_stat_hash(&format!("{stat}\n{hash}\n")),
+            None => Err(DeviceError::Command("no such file".into())),
+        })
+        .collect()
 }
 
 /// Size of the user-data partition, in KiB (`df` from toybox; read-only).
@@ -470,16 +507,49 @@ mod tests {
     }
 
     #[test]
-    fn stat_hash_many_sections() {
-        let h = "a".repeat(64);
-        let cmd = stat_hash_many_cmd(&["/sdcard/a b.jpg", "/sdcard/it's.jpg"]);
-        assert!(cmd.starts_with("for f in '/sdcard/a b.jpg' '/sdcard/it'\\''s.jpg'; do"));
-        let out = format!("{SECTION}\n5:100\n{h}  /sdcard/a b.jpg\n{SECTION}\n");
-        let r = parse_stat_hash_many(&out, 2);
-        assert_eq!(r[0].as_ref().unwrap().size, 5);
+    fn stat_hash_many_one_process_each() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let cmd = stat_hash_many_cmd(&["/sdcard/a b.jpg", "/sdcard/it's.jpg", "/sdcard/c"]);
+        assert!(cmd.starts_with(
+            "set --; for f in '/sdcard/a b.jpg' '/sdcard/it'\\''s.jpg' '/sdcard/c'; do"
+        ));
+        assert_eq!(cmd.matches("sha256sum").count(), 1);
+        assert_eq!(cmd.matches("stat -c").count(), 1);
+        let (y, n, p) = (PRESENT, MISSING, PART);
+        // Middle file missing: the others keep their own lines (CRLF from the adb CLI too).
+        let out = format!("{y}\n{n}\r\n{y}\n{p}\n5:100\n7:200\n{p}\n{a}\n{b}\n");
+        let r = parse_stat_hash_many(&out, 3);
+        let first = r[0].as_ref().unwrap();
+        assert_eq!(
+            (first.size, first.mtime_s, first.sha256.as_str()),
+            (5, 100, &*a)
+        );
         assert!(r[1].is_err(), "missing file is an error for that file only");
-        let r = parse_stat_hash_many("garbage", 2);
-        assert!(r.iter().all(Result::is_err));
+        let last = r[2].as_ref().unwrap();
+        assert_eq!(
+            (last.size, last.mtime_s, last.sha256.as_str()),
+            (7, 200, &*b)
+        );
+        // Nothing present.
+        let r = parse_stat_hash_many(&format!("{n}\n{p}\n{p}\n"), 1);
+        assert!(r[0].is_err());
+        // A file vanished after the check: counts differ, so no line may be paired with a
+        // wrong file. Everything fails.
+        for bad in [
+            format!("{y}\n{y}\n{p}\n5:100\n{p}\n{a}\n{b}\n"),
+            format!("{y}\n{y}\n{p}\n5:100\n7:200\n{p}\n{a}\n"),
+            format!("{y}\n{p}\n5:100\n{p}\n{a}\n"),
+            format!("{y}\n{y}\n{p}\n5:100\n7:200\n{a}\n{b}\n"),
+            "garbage".to_string(),
+            String::new(),
+        ] {
+            let r = parse_stat_hash_many(&bad, 2);
+            assert!(r.iter().all(Result::is_err), "{bad:?}");
+        }
+        // A garbled line fails only its own file.
+        let out = format!("{y}\n{y}\n{p}\n5:100\nx:y\n{p}\n{a}\n{b}\n");
+        let r = parse_stat_hash_many(&out, 2);
+        assert!(r[0].is_ok() && r[1].is_err());
     }
 
     #[test]
