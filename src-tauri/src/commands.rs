@@ -182,9 +182,25 @@ pub fn plan_trash_entries(
     loaded_serial: Option<&str>,
     loaded_entries: &[Entry],
     entry_ids: &[u64],
-) -> Result<Vec<u64>, String> {
+) -> Result<Vec<Vec<u64>>, String> {
     check_device_binding(devices, serial, loaded_serial)?;
-    Ok(member_ids(&select_entries(loaded_entries, entry_ids)?))
+    Ok(member_groups(&select_entries(loaded_entries, entry_ids)?))
+}
+
+/// Member ids per entry (a RAW pair is one group); ids already in an earlier group are dropped.
+pub fn member_groups(entries: &[Entry]) -> Vec<Vec<u64>> {
+    let mut seen = HashSet::new();
+    entries
+        .iter()
+        .map(|e| {
+            e.members
+                .iter()
+                .copied()
+                .filter(|id| seen.insert(*id))
+                .collect::<Vec<_>>()
+        })
+        .filter(|g| !g.is_empty())
+        .collect()
 }
 
 /// The `export-done` payload. Same eligibility rule as `trash_verified`: an entry counts as
@@ -939,7 +955,7 @@ mod tests {
         let (entries, _) = library(&phone()).await;
         assert_eq!(
             plan_trash_entries(&connected(), SERIAL, Some(SERIAL), &entries, &[3, 2]).unwrap(),
-            vec![3, 4, 2]
+            vec![vec![3, 4], vec![2]]
         );
         assert_eq!(
             plan_trash_entries(&connected(), SERIAL, Some("OTHER"), &entries, &[2]).unwrap_err(),

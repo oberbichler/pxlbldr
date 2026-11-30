@@ -163,32 +163,34 @@ pub async fn trash_verified<D: Device>(
     out
 }
 
-/// Trash without verification (the UI shows a warning first). `cancel` is checked before
-/// each id; `on_progress` is called once up front and after each id.
+/// Trash without verification (the UI shows a warning first). `groups` are the member ids per
+/// entry; `cancel` is checked before each group, so a RAW pair is never split by a cancel.
+/// `on_progress` counts files and is called once up front and after each file.
 pub async fn trash_items<D: Device>(
     dev: &D,
-    member_ids: &[u64],
+    groups: &[Vec<u64>],
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(TrashProgress),
 ) -> TrashReport {
     let mut out = TrashReport::default();
     let mut attempted: HashSet<u64> = HashSet::new();
-    let total = member_ids.iter().collect::<HashSet<_>>().len();
+    let total = groups.iter().flatten().collect::<HashSet<_>>().len();
     on_progress(TrashProgress { done: 0, total });
-    for &id in member_ids {
-        if attempted.contains(&id) {
-            continue;
-        }
+    for group in groups {
         if cancel.load(Ordering::SeqCst) {
             out.cancelled = true;
             break;
         }
-        attempted.insert(id);
-        trash_one(dev, id, &mut out).await;
-        on_progress(TrashProgress {
-            done: attempted.len(),
-            total,
-        });
+        for &id in group {
+            if !attempted.insert(id) {
+                continue;
+            }
+            trash_one(dev, id, &mut out).await;
+            on_progress(TrashProgress {
+                done: attempted.len(),
+                total,
+            });
+        }
     }
     out
 }
@@ -207,9 +209,10 @@ mod tests {
         trash_verified(d, entries, report, &AtomicBool::new(false), |_| {}).await
     }
 
-    /// `trash_items` without cancel and progress.
+    /// `trash_items` without cancel and progress, one group per id.
     async fn items(d: &FakeDevice, ids: &[u64]) -> TrashReport {
-        trash_items(d, ids, &AtomicBool::new(false), |_| {}).await
+        let groups: Vec<Vec<u64>> = ids.iter().map(|&id| vec![id]).collect();
+        trash_items(d, &groups, &AtomicBool::new(false), |_| {}).await
     }
 
     const MTIME: i64 = 1_732_870_000;
@@ -499,9 +502,12 @@ mod tests {
 
         let d = phone();
         let mut seen = Vec::new();
-        let r = trash_items(&d, &[1, 2, 2, 3], &AtomicBool::new(false), |p| {
-            seen.push((p.done, p.total))
-        })
+        let r = trash_items(
+            &d,
+            &[vec![1], vec![2, 2], vec![3]],
+            &AtomicBool::new(false),
+            |p| seen.push((p.done, p.total)),
+        )
         .await;
         assert_eq!(r.trashed, vec![1, 2, 3]);
         assert_eq!(seen, vec![(0, 3), (1, 3), (2, 3), (3, 3)]);
@@ -529,7 +535,7 @@ mod tests {
 
         let d = phone();
         let cancel = AtomicBool::new(false);
-        let r = trash_items(&d, &[2, 1, 3], &cancel, |p| {
+        let r = trash_items(&d, &[vec![2], vec![1], vec![3]], &cancel, |p| {
             if p.done == 1 {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -539,9 +545,21 @@ mod tests {
         assert_eq!(r.trashed, vec![2]);
         assert_eq!(d.trashed_ids(), vec![2]);
 
+        // A cancel while the RAW pair is in progress never splits it.
+        let d = phone();
+        let cancel = AtomicBool::new(false);
+        let r = trash_items(&d, &[vec![3, 4], vec![1]], &cancel, |p| {
+            if p.done == 1 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        })
+        .await;
+        assert!(r.cancelled);
+        assert_eq!(d.trashed_ids(), vec![3, 4]);
+
         // Cancelled before the start: nothing at all.
         let d = phone();
-        let r = trash_items(&d, &[1], &AtomicBool::new(true), |_| {}).await;
+        let r = trash_items(&d, &[vec![1]], &AtomicBool::new(true), |_| {}).await;
         assert!(r.cancelled && r.trashed.is_empty());
         assert!(d.trashed_ids().is_empty());
     }

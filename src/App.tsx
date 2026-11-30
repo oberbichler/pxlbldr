@@ -277,8 +277,9 @@ export default function App() {
     setChosenSerial(serial);
   };
 
+  // Over the detail view the banner floats on top of it (it would otherwise be hidden behind it).
   const errorBanner = error && (
-    <div className="banner" role="alert">
+    <div className={viewerId !== null ? "banner banner-float" : "banner"} role="alert">
       <span>{error}</span>
       <button onClick={() => setError(null)} aria-label="Meldung schließen">×</button>
     </div>

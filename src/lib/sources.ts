@@ -41,3 +41,29 @@ export function mediaCounts(entries: Entry[]): { photos: number; videos: number 
   for (const e of entries) if (e.kind === "video") videos++;
   return { photos: entries.length - videos, videos };
 }
+
+/** Sidebar counts that follow the other filter: media counts among enabled sources, source
+ * counts among enabled media types. Rows keep the order (and presence) of `sourceCounts`. */
+export function facetCounts(
+  entries: Entry[],
+  photosOn: boolean,
+  videosOn: boolean,
+  disabledSources: ReadonlySet<string>,
+): { media: { photos: number; videos: number }; sources: SourceCount[] } {
+  const bySource = new Map<string, number>();
+  let photos = 0;
+  let videos = 0;
+  for (const e of entries) {
+    const g = sourceGroup(e.relDir);
+    const video = e.kind === "video";
+    if (!disabledSources.has(g)) {
+      if (video) videos++;
+      else photos++;
+    }
+    if (video ? videosOn : photosOn) bySource.set(g, (bySource.get(g) ?? 0) + 1);
+  }
+  return {
+    media: { photos, videos },
+    sources: sourceCounts(entries).map((s) => ({ name: s.name, count: bySource.get(s.name) ?? 0 })),
+  };
+}

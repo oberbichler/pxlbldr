@@ -1412,6 +1412,18 @@ button.device-item.current:disabled { opacity: 1; }
 .device.off { color: var(--muted); }
 
 /* Disconnected session: keep the grid, dimmed and paused */
+.banner.banner-float {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  width: min(560px, calc(100vw - 32px));
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  border-radius: 10px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+}
+
 .banner.banner-warn {
   background: var(--warn-bg);
   color: var(--warn);
