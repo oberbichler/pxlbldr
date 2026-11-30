@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - **Zeitleiste** am rechten Rand der Übersicht (wie bei Google Fotos): Jahre und Monate an ihrer
   Position, Monatsanzeige beim Überfahren und Scrollen, Klicken oder Ziehen springt dorthin.
+- Die Zähler in der Seitenleiste berücksichtigen den jeweils anderen Filter.
+- Fehlermeldungen sind auch in der Detailansicht sichtbar.
+- „In den Papierkorb“ ohne Export: Ein Abbruch trennt kein RAW+JPG-Paar mehr.
 
 ## 0.3.0
 
