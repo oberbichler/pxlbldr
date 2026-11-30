@@ -131,6 +131,7 @@ PXLBLDR_SERIAL=<seriennummer> cargo test --test adb_smoke usb_smoke_then_server_
    | **← / →** | vorheriges / nächstes Element |
    | **X** | Element aus-/abwählen |
    | **I** | Info ein-/ausblenden |
+   | **H** | HDR ein/aus (Pixel-Fotos sind Ultra HDR; standardmäßig in normaler Helligkeit) |
    | **Entf / ⌫** | In den Papierkorb (mit Bestätigung) |
    | **Leertaste** | Video: Wiedergabe/Pause · Foto: zurück zur Übersicht |
 4. **Kopieren** exportiert die Auswahl in einen neuen Ordner, ohne etwas am Handy zu ändern.
