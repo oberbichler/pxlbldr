@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - **Jahresfilter** in der Seitenleiste: jedes Jahr einzeln ein-/ausblendbar, mit Anzahl; die Zähler
   berücksichtigen die anderen Filter.
+- **Löschen etwa 10× schneller**: Die Papierkorb-Befehle laufen parallel, die Bestätigung erfolgt
+  gebündelt (am Pixel 8 gemessen 0,26 s statt rund 2,7 s pro Foto).
 
 ## 0.4.0
 
