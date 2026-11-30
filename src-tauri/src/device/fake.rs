@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// `pull_with` writes (and reports progress) in pieces of this size.
 pub const PULL_CHUNK: usize = 1000;
@@ -21,6 +22,30 @@ struct State {
     fail_trash: HashSet<u64>,
     silent_trash: HashSet<u64>,
     media_thumbs: HashMap<(u64, bool), Vec<u8>>,
+    pull_delay: HashMap<String, Duration>,
+    fail_stat: HashSet<String>,
+    fail_stat_many: bool,
+    pulls_running: usize,
+    stats: Stats,
+}
+
+/// Call counters, for tests that check how the device was used.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Stats {
+    pub pulls: usize,
+    /// Most `pull_with` calls running at the same time.
+    pub max_parallel_pulls: usize,
+    pub stat_hash: usize,
+    pub stat_hash_many: usize,
+}
+
+/// Counts a running pull until dropped (also when the pull future is dropped on cancel).
+struct Running<'a>(&'a FakeDevice);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.st().pulls_running -= 1;
+    }
 }
 
 #[derive(Default)]
@@ -53,6 +78,39 @@ impl FakeDevice {
     /// `pull` of `path` writes a partial file, then fails with `Disconnected`.
     pub fn fail_pull(&self, path: &str) {
         self.st().fail.insert(path.to_string());
+    }
+
+    /// `pull_with` of `path` sleeps `per_chunk` before each `PULL_CHUNK` piece (to make
+    /// copies overlap and finish out of order).
+    pub fn delay_pull(&self, path: &str, per_chunk: Duration) {
+        self.st().pull_delay.insert(path.to_string(), per_chunk);
+    }
+
+    /// `stat_hash` (alone or within `stat_hash_many`) of `path` fails with a command error.
+    pub fn fail_stat(&self, path: &str) {
+        self.st().fail_stat.insert(path.to_string());
+    }
+
+    /// Every `stat_hash_many` call fails as a whole (like a broken shell call); single
+    /// `stat_hash` calls still work.
+    pub fn fail_stat_many(&self) {
+        self.st().fail_stat_many = true;
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.st().stats
+    }
+
+    fn info(&self, path: &str) -> Result<RemoteFileInfo, DeviceError> {
+        if self.st().fail_stat.contains(path) {
+            return Err(DeviceError::Command(format!("stat failed: {path}")));
+        }
+        let (bytes, mtime_s) = self.get(path)?;
+        Ok(RemoteFileInfo {
+            size: bytes.len() as u64,
+            mtime_s,
+            sha256: hex::encode(Sha256::digest(&bytes)),
+        })
     }
 
     /// Replace the content of `path` on the "phone" (mtime unchanged).
@@ -132,10 +190,21 @@ impl Device for FakeDevice {
         if cancel.load(Ordering::SeqCst) {
             return Err(DeviceError::Cancelled);
         }
+        let _running = {
+            let mut st = self.st();
+            st.stats.pulls += 1;
+            st.pulls_running += 1;
+            st.stats.max_parallel_pulls = st.stats.max_parallel_pulls.max(st.pulls_running);
+            Running(self)
+        };
         let (mut bytes, mtime) = self.get(path)?;
-        let (corrupt, fail) = {
+        let (corrupt, fail, delay) = {
             let st = self.st();
-            (st.corrupt.contains(path), st.fail.contains(path))
+            (
+                st.corrupt.contains(path),
+                st.fail.contains(path),
+                st.pull_delay.get(path).copied(),
+            )
         };
         if fail {
             std::fs::write(local, &bytes[..bytes.len() / 2])?;
@@ -148,6 +217,9 @@ impl Device for FakeDevice {
         let mut f = std::fs::File::create(local)?;
         let mut written = 0u64;
         for chunk in bytes.chunks(PULL_CHUNK) {
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
             if cancel.load(Ordering::SeqCst) {
                 return Err(DeviceError::Cancelled);
             }
@@ -163,12 +235,26 @@ impl Device for FakeDevice {
     }
 
     async fn stat_hash(&self, path: &str) -> Result<RemoteFileInfo, DeviceError> {
-        let (bytes, mtime_s) = self.get(path)?;
-        Ok(RemoteFileInfo {
-            size: bytes.len() as u64,
-            mtime_s,
-            sha256: hex::encode(Sha256::digest(&bytes)),
-        })
+        self.st().stats.stat_hash += 1;
+        self.info(path)
+    }
+
+    async fn stat_hash_many(&self, paths: &[&str]) -> Vec<Result<RemoteFileInfo, DeviceError>> {
+        let fail_all = {
+            let mut st = self.st();
+            st.stats.stat_hash_many += 1;
+            st.fail_stat_many
+        };
+        paths
+            .iter()
+            .map(|p| {
+                if fail_all {
+                    Err(DeviceError::Command("shell failed".into()))
+                } else {
+                    self.info(p)
+                }
+            })
+            .collect()
     }
 
     async fn media_thumbnail(&self, id: u64, video: bool) -> Result<Vec<u8>, DeviceError> {

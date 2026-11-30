@@ -583,3 +583,176 @@ async fn server_trash_many_probe_only() {
 async fn usb_trash_many_probe_only() {
     trash_many_probe_only(&usb_dev()).await;
 }
+
+/// `stat_hash_many` (one stat + one sha256sum process) agrees with `stat_hash` per file, and a
+/// missing path fails only itself. Read-only.
+async fn check_stat_hash_many<D: Device>(label: &str, dev: &D, media: &[RawMedia]) {
+    let mut paths: Vec<&str> = media.iter().take(31).map(|m| m.path.as_str()).collect();
+    paths.insert(10, "/sdcard/DCIM/pxlbldr-does-not-exist 'x'.jpg");
+    let t = Instant::now();
+    let many = dev.stat_hash_many(&paths).await;
+    let took = t.elapsed();
+    assert_eq!(many.len(), paths.len());
+    for (p, r) in paths.iter().zip(&many) {
+        if p.contains("pxlbldr-does-not-exist") {
+            assert!(r.is_err(), "{p}");
+            continue;
+        }
+        let one = dev.stat_hash(p).await.expect("stat_hash");
+        assert_eq!(r.as_ref().expect(p), &one, "{p}");
+    }
+    println!(
+        "  {label}: stat_hash_many of {} paths in {took:?}",
+        paths.len()
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn stat_hash_many_matches_single() {
+    let s = srv();
+    let media = s.list_media().await.expect("list_media");
+    let mut newest: Vec<RawMedia> = media.into_iter().collect();
+    newest.sort_by_key(|m| std::cmp::Reverse(m.modified_s));
+    check_stat_hash_many("server", &s, &newest).await;
+    check_stat_hash_many("cli", &cli(), &newest).await;
+}
+
+/// Exports `plan` with `concurrency` files at a time into a fresh temp dir, then checks every
+/// exported file (size + sha256, read here) against the phone's own `stat_hash` (one call per
+/// file, independent of the export's batched hashes) and the manifest. Returns (secs, bytes).
+async fn timed_export<D: Device>(
+    dev: &D,
+    plan: &[pxlbldr_lib::export::plan::PlannedFile],
+    concurrency: usize,
+) -> (f64, u64) {
+    use pxlbldr_lib::export::run::{FileOutcome, run_export_concurrency};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("export");
+    std::fs::create_dir(&dir).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut last_done = 0usize;
+    let mut last_bytes = 0u64;
+    let t = Instant::now();
+    let r = run_export_concurrency(dev, plan.to_vec(), &dir, &cancel, concurrency, |p| {
+        assert!(p.done >= last_done && p.bytes_done >= last_bytes, "{p:?}");
+        assert!(p.done <= p.total && p.bytes_done <= p.bytes_total, "{p:?}");
+        last_done = p.done;
+        last_bytes = p.bytes_done;
+    })
+    .await;
+    let secs = t.elapsed().as_secs_f64();
+    assert!(!r.cancelled && !r.connection_lost && r.manifest_finalized);
+    assert_eq!(r.results.len(), plan.len());
+    let total: u64 = plan.iter().map(|p| p.size).sum();
+    assert_eq!((last_done, last_bytes), (plan.len(), total));
+    let mut bytes = 0u64;
+    for (p, (id, o)) in plan.iter().zip(&r.results) {
+        assert_eq!(p.item_id, *id);
+        let FileOutcome::Verified {
+            rel_target,
+            sha256,
+            size,
+            ..
+        } = o
+        else {
+            panic!("{}: {o:?}", p.remote_path);
+        };
+        let local = std::fs::read(dir.join(rel_target)).unwrap();
+        let phone = dev.stat_hash(&p.remote_path).await.expect("stat_hash");
+        assert_eq!(local.len() as u64, phone.size, "{}", p.remote_path);
+        assert_eq!(*size, phone.size);
+        assert_eq!(hex::encode(Sha256::digest(&local)), phone.sha256);
+        assert_eq!(*sha256, phone.sha256);
+        let meta = std::fs::metadata(dir.join(rel_target)).unwrap();
+        let mtime = pxlbldr_lib::fsutil::mtime_secs(&meta).unwrap();
+        assert!((mtime - phone.mtime_s).abs() <= 2, "{}", p.remote_path);
+        bytes += phone.size;
+    }
+    let manifest = std::fs::read_to_string(dir.join("manifest.jsonl")).unwrap();
+    let mut ids: Vec<u64> = manifest
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            v["itemId"].as_u64().unwrap()
+        })
+        .collect();
+    ids.sort_unstable();
+    let mut want: Vec<u64> = plan.iter().map(|p| p.item_id).collect();
+    want.sort_unstable();
+    assert_eq!(ids, want, "manifest: every verified file exactly once");
+    let mut left = Vec::new();
+    collect_partials(&dir, &mut left);
+    assert!(left.is_empty(), "{left:?}");
+    drop(tmp); // private photos: removed right away
+    (secs, bytes)
+}
+
+fn collect_partials(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            collect_partials(&p, out);
+        } else if p.to_string_lossy().ends_with(".partial") {
+            out.push(p);
+        }
+    }
+}
+
+/// READ-ONLY on the phone (list, stat, sha256sum, pull). Exports the ~200 newest small
+/// WhatsApp images plus 2 videos, one file at a time and with `EXPORT_CONCURRENCY`, verifies
+/// every file and prints the timings. Exported data goes to temp dirs that are deleted.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn server_export_concurrency_speed() {
+    use pxlbldr_lib::export::{plan::plan_targets, run::EXPORT_CONCURRENCY, template};
+    let dev = srv();
+    let media = dev.list_media().await.expect("list_media");
+    let mut images: Vec<&RawMedia> = media
+        .iter()
+        .filter(|m| {
+            m.rel_dir.contains("WhatsApp Images")
+                && m.mime.starts_with("image/")
+                && m.size <= 2_000_000
+        })
+        .collect();
+    images.sort_by_key(|m| std::cmp::Reverse(m.modified_s));
+    images.truncate(200);
+    let mut videos: Vec<&RawMedia> = media
+        .iter()
+        .filter(|m| m.mime.starts_with("video/") && m.size <= 60_000_000)
+        .collect();
+    videos.sort_by_key(|m| std::cmp::Reverse(m.modified_s));
+    videos.truncate(2);
+    assert!(images.len() >= 50, "too few small images: {}", images.len());
+    assert_eq!(videos.len(), 2);
+    let items: Vec<(RawMedia, chrono::NaiveDateTime)> = images
+        .iter()
+        .chain(&videos)
+        .map(|m| {
+            let when = chrono::DateTime::from_timestamp(m.modified_s, 0)
+                .unwrap()
+                .naive_utc();
+            ((*m).clone(), when)
+        })
+        .collect();
+    let plan = plan_targets(&items, template::DEFAULT_TEMPLATE).unwrap();
+    let mb = plan.iter().map(|p| p.size).sum::<u64>() as f64 / 1e6;
+    println!(
+        "export {} files ({} images, {} videos), {mb:.1} MB",
+        plan.len(),
+        images.len(),
+        videos.len()
+    );
+    // Alternating, so the phone's page cache does not favor one side.
+    for round in 1..=2 {
+        for c in [1, EXPORT_CONCURRENCY] {
+            let (secs, bytes) = timed_export(&dev, &plan, c).await;
+            println!(
+                "  round {round} concurrency {c}: {secs:.1} s, {:.1} MB/s, {:.1} files/s ({bytes} bytes verified)",
+                bytes as f64 / 1e6 / secs,
+                plan.len() as f64 / secs,
+            );
+        }
+    }
+}
