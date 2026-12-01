@@ -85,10 +85,16 @@ pub fn extract_motion_video(original: &Path) -> std::io::Result<Option<PathBuf>>
     let Some(range) = motion_video_range(&data) else {
         return Ok(None);
     };
-    // Write to a temp name first so a crash never leaves a truncated video behind.
-    let tmp = original.with_extension("motion.mp4.part");
-    std::fs::write(&tmp, &data[range])?;
-    std::fs::rename(&tmp, &out)?;
+    // Write to a temp name first so a crash never leaves a truncated video behind. The name is
+    // unique per call: two requests for the same photo (e.g. a quick double toggle) may run at
+    // once, and a shared temp file would be renamed away under the second one.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = original.with_extension(format!("motion.mp4.{}-{n}.part", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, &data[range]).and_then(|()| std::fs::rename(&tmp, &out)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(Some(out))
 }
 
@@ -185,6 +191,34 @@ mod tests {
         let plain = dir.path().join("p.jpg");
         std::fs::write(&plain, jpeg_with("x")).unwrap();
         assert_eq!(extract_motion_video(&plain).unwrap(), None);
+    }
+
+    #[test]
+    fn concurrent_extractions_all_succeed() {
+        for round in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let video = mp4(200_000);
+            let mut f = jpeg_with("x");
+            f.extend_from_slice(&video);
+            let orig = dir.path().join(format!("{round}.jpg"));
+            std::fs::write(&orig, &f).unwrap();
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let orig = orig.clone();
+                    std::thread::spawn(move || extract_motion_video(&orig))
+                })
+                .collect();
+            for h in handles {
+                let out = h.join().unwrap().unwrap().unwrap();
+                assert_eq!(std::fs::read(&out).unwrap(), video);
+            }
+            let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+                .collect();
+            assert!(leftovers.is_empty());
+        }
     }
 }
 

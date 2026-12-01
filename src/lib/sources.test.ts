@@ -84,4 +84,18 @@ describe("facetCounts", () => {
     expect(r2.sources).toEqual([{ name: "Downloads", count: 1 }, { name: "Kamera", count: 1 }]);
     expect(r2.years[0]).toEqual({ year: "2026", count: 2 });
   });
+  it("sorts sources by the current count, unaffected by source toggles", () => {
+    const more = [
+      ...list,
+      y(e(5, "Movies/", "video"), "2026-01-01"), y(e(6, "Movies/", "video"), "2026-01-01"),
+      y(e(7, "Movies/", "video"), "2026-01-01"),
+      y(e(8, "Pictures/Screenshots/"), "2026-01-01"), y(e(9, "Pictures/Screenshots/"), "2026-01-01"),
+      y(e(10, "Pictures/Screenshots/"), "2026-01-01"), y(e(11, "Pictures/Screenshots/"), "2026-01-01"),
+    ];
+    const names = (f: Parameters<typeof facetCounts>[1]) => facetCounts(more, f).sources.map((s) => `${s.name} ${s.count}`);
+    expect(names(none)).toEqual(["Screenshots 4", "Filme 3", "Downloads 2", "Kamera 2"]);
+    expect(names({ ...none, media: "videos" })).toEqual(["Filme 3", "Downloads 1", "Kamera 1", "Screenshots 0"]);
+    expect(names({ ...none, media: "videos", disabledSources: new Set(["Filme", "Kamera"]) }))
+      .toEqual(names({ ...none, media: "videos" }));
+  });
 });

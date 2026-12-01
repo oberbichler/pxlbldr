@@ -9,7 +9,7 @@ import { formatDuration } from "../lib/meta";
 import { Timeline } from "./Timeline";
 import { monthOffsets } from "../lib/timeline";
 
-const GAP = 4;
+const GAP = 3;
 const PAD = 12;
 /** Right padding: room for the timeline rail. */
 const PAD_RIGHT = 56;
