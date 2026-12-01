@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0
+
+- **Neues Design im Stil von macOS**, einheitlich in allen Ansichten: Seitenleiste über die volle
+  Fensterhöhe mit den Fensterknöpfen darüber, Symbolleiste mit macOS-Knöpfen, Auswahl und ihre Aktionen
+  direkt in der Symbolleiste, Dialoge als Sheets, Detailansicht mit Titelleiste (Datum, Uhrzeit, Name)
+  und Infobereich, Foto/Bewegung als Segmentschalter. Hell und Dunkel aus denselben Farben.
+- Quellen in der Seitenleiste sind nach der aktuellen Anzahl sortiert, leere Quellen erscheinen blass.
+- Behoben: Beim ersten Klick auf „Bewegung“ kam manchmal „No such file or directory (os error 2)“.
+
 ## 0.6.0
 
 - **Neues Design im Stil von Google Fotos / Material 3**: Bilder im echten Seitenverhältnis (Zeilen im
