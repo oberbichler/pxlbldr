@@ -6,7 +6,6 @@ import { facetCounts } from "../lib/sources";
 import type { MediaChoice } from "../lib/prefs";
 import { pct, storageSplit } from "../lib/storage";
 import { formatBytes, formatCount } from "../lib/format";
-import { Check } from "./Check";
 
 interface Props {
   width: number;
@@ -32,13 +31,14 @@ interface Props {
   onYear: (year: string | null) => void;
 }
 
-const MEDIA: { key: MediaChoice; label: string }[] = [
-  { key: "all", label: "Alle" },
-  { key: "photos", label: "Fotos" },
-  { key: "videos", label: "Videos" },
+const MEDIA: { key: MediaChoice; label: string; icon: string }[] = [
+  { key: "all", label: "Alle Objekte", icon: "M2.5 5h11v8.5h-11zM4.5 2.5h7" },
+  { key: "photos", label: "Fotos", icon: "M2.5 3.5h11v9h-11zM2.5 10.5l3-3 3 3 2-2 3 3" },
+  { key: "videos", label: "Videos", icon: "M2 4.5h8.5v7H2zM10.5 7l3.5-2v6l-3.5-2" },
 ];
 
-/** Left sidebar: phone, storage, media type (one), year (one or all), sources (several). */
+/** Left sidebar (macOS source list): phone and storage, media type (one), year (one or all),
+ * sources (several). Its top strip holds the window buttons and drags the window. */
 export function Sidebar(p: Props) {
   // Each count shows how many entries the control stands for under the other filters.
   const { media, sources, years, allYears } = useMemo(
@@ -56,24 +56,28 @@ export function Sidebar(p: Props) {
   const allOff = sources.every((s) => p.disabledSources.has(s.name));
   return (
     <nav className="sidebar" aria-label="Filter" style={{ width: p.width }}>
-      <div className="phone-card">
-        <DeviceMenu
-          serial={p.serial} name={p.deviceName} devices={p.devices} locked={p.switchLocked}
-          tone={p.indicator.tone} onSwitch={p.onSwitch}
-        />
-        <StorageBar entries={p.entries} storage={p.storage} />
-      </div>
+      <div className="sidebar-titlebar" data-tauri-drag-region />
       <div className="sidebar-scroll">
+        <div className="phone-card">
+          <DeviceMenu
+            serial={p.serial} name={p.deviceName} devices={p.devices} locked={p.switchLocked}
+            indicator={p.indicator} onSwitch={p.onSwitch}
+          />
+          <StorageBar entries={p.entries} storage={p.storage} />
+        </div>
         <section>
-          <h3 className="sidebar-head">Medientyp</h3>
-          <div className="segmented" role="radiogroup" aria-label="Medientyp">
+          <h3 className="sidebar-head">Mediathek</h3>
+          <div role="radiogroup" aria-label="Medientyp">
             {MEDIA.map((m) => (
               <button
                 key={m.key} type="button" role="radio" aria-checked={p.media === m.key}
-                className={p.media === m.key ? "on" : undefined} onClick={() => p.onMedia(m.key)}
-                title={`${formatCount(media[m.key])} ${m.key === "videos" ? "Videos" : m.key === "photos" ? "Fotos" : "Elemente"}`}
+                className={p.media === m.key ? "side-row on" : "side-row"} onClick={() => p.onMedia(m.key)}
               >
-                {m.label}
+                <svg className="side-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path d={m.icon} fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round" />
+                </svg>
+                <span className="side-name">{m.label}</span>
+                <span className="side-count">{formatCount(media[m.key])}</span>
               </button>
             ))}
           </div>
@@ -106,11 +110,7 @@ export function Sidebar(p: Props) {
         </section>
       </div>
       <div className="sidebar-foot">
-        <div>{formatCount(p.visibleCount)} von {formatCount(p.entries.length)} sichtbar</div>
-        <div className={`conn conn-${p.indicator.tone}`} role="status">
-          <span className="dot" aria-hidden="true" />
-          <span className="ellipsis" title={p.indicator.text}>{p.indicator.text}</span>
-        </div>
+        {formatCount(p.visibleCount)} von {formatCount(p.entries.length)} sichtbar
       </div>
     </nav>
   );
@@ -126,7 +126,6 @@ function StorageBar({ entries, storage }: { entries: Entry[]; storage: Library["
     { key: "other", label: "Sonstiges", bytes: s.other },
     { key: "free", label: "Frei", bytes: s.free },
   ];
-  const usedPct = Math.round(((s.total - s.free) / s.total) * 100);
   return (
     <div
       className="storage"
@@ -134,7 +133,7 @@ function StorageBar({ entries, storage }: { entries: Entry[]; storage: Library["
     >
       <div className="storage-head">
         <span className="storage-free"><b>{formatBytes(s.free)}</b> frei</span>
-        <span className="storage-of">{usedPct} % von {formatBytes(s.total)} belegt</span>
+        <span className="storage-of">von {formatBytes(s.total)}</span>
       </div>
       <div className="storage-bar" role="img"
         aria-label={parts.map((x) => `${x.label} ${formatBytes(x.bytes)}`).join(", ")}>
@@ -195,7 +194,7 @@ function YearMenu({ year, years, allYears, onYear }: {
       >
         <span>{current.label}</span>
         <span className="year-count">{formatCount(current.count)}</span>
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        <svg className="popup-chevron" viewBox="0 0 10 14" width="9" height="12" aria-hidden="true"><path d="M2 5l3-3 3 3M2 9l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
       {open && (
         <div className="year-list" role="listbox" aria-label="Jahr">
@@ -204,8 +203,8 @@ function YearMenu({ year, years, allYears, onYear }: {
               key={x.label} type="button" role="option" aria-selected={x.value === year}
               className={x.value === year ? "year-item on" : "year-item"} onClick={() => pick(x.value)}
             >
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" className="year-tick">
-                <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" className="year-tick">
+                <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
               <span>{x.label}</span>
               <span className="year-count">{formatCount(x.count)}</span>
@@ -221,17 +220,19 @@ function Toggle({ label, count, on, onClick }: { label: string; count: number; o
   return (
     <button
       type="button" role="checkbox" aria-checked={on}
-      className={on ? "side-row" : "side-row off"} onClick={onClick}
+      className={`side-row check-row${on ? "" : " off"}${count === 0 ? " empty-row" : ""}`} onClick={onClick}
     >
-      <Check state={on ? "on" : "off"} />
+      <span className={on ? "checkbox on" : "checkbox"} aria-hidden="true">
+        <svg viewBox="0 0 10 10" width="10" height="10"><path d="M2 5.2l2 2 4-4.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </span>
       <span className="side-name ellipsis" title={label}>{label}</span>
       <span className="side-count">{formatCount(count)}</span>
     </button>
   );
 }
 
-function DeviceMenu({ serial, name, devices, locked, tone, onSwitch }: {
-  serial: string; name: string; devices: DeviceInfo[]; locked: boolean; tone: Indicator["tone"];
+function DeviceMenu({ serial, name, devices, locked, indicator, onSwitch }: {
+  serial: string; name: string; devices: DeviceInfo[]; locked: boolean; indicator: Indicator;
   onSwitch: (serial: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -260,18 +261,21 @@ function DeviceMenu({ serial, name, devices, locked, tone, onSwitch }: {
   const listed = devices.some((d) => d.serial === serial) ? devices : [{ serial, state: "Getrennt", model: null }, ...devices];
   return (
     <div className="device-menu" ref={ref}>
-      <div className={`device-current conn-${tone}`}>
+      <div className={`device-current conn-${indicator.tone}`}>
         <PhoneIcon />
         <span className="device-current-text">
-          <strong className="ellipsis" title={name}>{name}</strong>
-          <span className="serial ellipsis">{serial}</span>
+          <strong className="ellipsis" title={`${name} · ${serial}`}>{name}</strong>
+          <span className="conn ellipsis" role="status" title={indicator.text}>
+            <span className="dot" aria-hidden="true" />{indicator.text}
+          </span>
         </span>
         <button
-          type="button" className="link" disabled={locked} aria-haspopup="menu" aria-expanded={open}
+          type="button" className="tb-icon small" disabled={locked} aria-haspopup="menu" aria-expanded={open}
+          aria-label="Anderes Handy wählen"
           title={locked ? "Während Export/Löschen nicht möglich" : "Anderes Handy wählen"}
           onClick={() => setOpen((o) => !o)}
         >
-          Wechseln ▾
+          <svg viewBox="0 0 10 14" width="9" height="12" aria-hidden="true"><path d="M2 5l3-3 3 3M2 9l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
       </div>
       {open && (

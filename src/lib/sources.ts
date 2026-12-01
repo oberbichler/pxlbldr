@@ -49,8 +49,9 @@ export interface YearCount {
 }
 
 /** Sidebar counts: each control counts the entries it stands for under the OTHER filters (media
- * type, sources, year). Source rows keep the order of `sourceCounts`, years run newest first; rows
- * stay even when the other filters empty them. */
+ * type, sources, year). Source rows are sorted by that count (ties: overall size, then name), so
+ * they reorder when media type or year change but never when a source is toggled; years run newest
+ * first. Rows stay even when the other filters empty them. */
 export function facetCounts(
   entries: Entry[],
   f: MediaFilter,
@@ -86,7 +87,10 @@ export function facetCounts(
   }
   return {
     media: { all: photos + videos, photos, videos },
-    sources: sourceCounts(entries).map((s) => ({ name: s.name, count: bySource.get(s.name) ?? 0 })),
+    sources: sourceCounts(entries)
+      .map((s, rank) => ({ name: s.name, count: bySource.get(s.name) ?? 0, rank }))
+      .sort((a, b) => b.count - a.count || a.rank - b.rank)
+      .map(({ name, count }) => ({ name, count })),
     years: [...allYears].sort((a, b) => b.localeCompare(a)).map((year) => ({ year, count: byYear.get(year) ?? 0 })),
     allYears: inYears,
   };

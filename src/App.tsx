@@ -318,47 +318,12 @@ export default function App() {
   }
 
   const connected = view.connected;
+  const showSidebar = prefs.sidebarOpen && !!library && !!libSerial;
   return (
     <div className="app">
-      <DeviceBar
-        deviceLabel={view.label} connected={connected}
-        library={library} loading={loading}
-        sidebarOpen={prefs.sidebarOpen} onToggleSidebar={() => setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }))}
-        zoom={zoom} onZoom={setZoom}
-        selectedCount={selectedEntries.length} selectedSize={selectedSize}
-        busy={flow !== null || !readySerial || loading}
-        onCopy={() => startFlow("copy")} onTake={() => startFlow("take")} onTrash={() => startFlow("trash")}
-        onReload={() => setReloadKey((k) => k + 1)}
-        onSettings={() => setSettingsOpen(true)}
-        onClearSelection={() => { setSelected(new Set()); setAnchor(null); }}
-      />
-      {view.banner && (
-        <div className="banner banner-warn" role="status">
-          <span className="dot pulse" aria-hidden="true" />
-          <span>{view.banner}</span>
-          {view.others.map((d) => (
-            <button key={d.serial} type="button" className="banner-action" disabled={flow !== null} onClick={() => switchTo(d.serial)}>
-              Zu {deviceLabel(d)} wechseln
-            </button>
-          ))}
-        </div>
-      )}
-      {errorBanner}
-      {!library || !libSerial ? (
-        <div className="status">
-          {loading ? (
-            <p className="muted">Lade Mediathek von {view.label} …</p>
-          ) : (
-            <>
-              <p>Die Mediathek konnte nicht geladen werden.</p>
-              <button onClick={() => setReloadKey((k) => k + 1)}>Erneut versuchen</button>
-            </>
-          )}
-        </div>
-      ) : (
-        <div className={connected ? "main" : "main dimmed"}>
-          {prefs.sidebarOpen && (
-            <>
+      <div className={connected ? "main" : "main dimmed"}>
+        {showSidebar && libSerial && (
+          <>
             <Sidebar
               width={prefs.sidebarWidth}
               serial={libSerial} deviceName={view.label} devices={devices}
@@ -373,16 +338,55 @@ export default function App() {
               width={prefs.sidebarWidth}
               onWidth={(w) => setPrefs((p) => ({ ...p, sidebarWidth: clampSidebarWidth(w) }))}
             />
-            </>
-          )}
-          <Grid
-            serial={libSerial}
-            entries={visible} byId={byId} zoom={zoom}
-            selected={selected} exported={exported}
-            onTileClick={onTileClick} onOpen={onOpen} onToggleDay={onToggleDay}
+          </>
+        )}
+        <div className="content">
+          <DeviceBar
+            deviceLabel={view.label} connected={connected}
+            library={library} loading={loading}
+            sidebarOpen={prefs.sidebarOpen} sidebarShown={showSidebar}
+            onToggleSidebar={() => setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }))}
+            zoom={zoom} onZoom={setZoom}
+            selectedCount={selectedEntries.length} selectedSize={selectedSize}
+            busy={flow !== null || !readySerial || loading}
+            onCopy={() => startFlow("copy")} onTake={() => startFlow("take")} onTrash={() => startFlow("trash")}
+            onReload={() => setReloadKey((k) => k + 1)}
+            onSettings={() => setSettingsOpen(true)}
+            onClearSelection={() => { setSelected(new Set()); setAnchor(null); }}
           />
+          {view.banner && (
+            <div className="banner banner-warn" role="status">
+              <span className="dot pulse" aria-hidden="true" />
+              <span>{view.banner}</span>
+              {view.others.map((d) => (
+                <button key={d.serial} type="button" className="banner-action" disabled={flow !== null} onClick={() => switchTo(d.serial)}>
+                  Zu {deviceLabel(d)} wechseln
+                </button>
+              ))}
+            </div>
+          )}
+          {errorBanner}
+          {!library || !libSerial ? (
+            <div className="status">
+              {loading ? (
+                <p className="muted">Lade Mediathek von {view.label} …</p>
+              ) : (
+                <>
+                  <p>Die Mediathek konnte nicht geladen werden.</p>
+                  <button onClick={() => setReloadKey((k) => k + 1)}>Erneut versuchen</button>
+                </>
+              )}
+            </div>
+          ) : (
+            <Grid
+              serial={libSerial}
+              entries={visible} byId={byId} zoom={zoom}
+              selected={selected} exported={exported}
+              onTileClick={onTileClick} onOpen={onOpen} onToggleDay={onToggleDay}
+            />
+          )}
         </div>
-      )}
+      </div>
       {viewerEntry && libSerial && (
         <Viewer
           serial={libSerial} entry={viewerEntry}

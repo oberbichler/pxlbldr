@@ -197,6 +197,7 @@ export function Viewer(p: Props) {
   }, [poke]);
 
   const thumb = thumbUrl(serial, entry.id, entry.sortMs);
+  const title = infoHeader(entry.sortMs);
   return (
     <div
       ref={rootRef} tabIndex={-1}
@@ -204,6 +205,77 @@ export function Viewer(p: Props) {
       role="dialog" aria-modal="true" aria-label={entry.name}
       onMouseMove={poke} onPointerDown={poke}
     >
+      <header className="viewer-top" data-tauri-drag-region
+        onMouseEnter={() => setBarHover(true)} onMouseLeave={() => setBarHover(false)}>
+        <button type="button" className="vbtn vback" onClick={p.onClose}
+          aria-label="Zurück zur Übersicht" title="Zurück zur Übersicht (Esc)">
+          <Icon d="M14.5 5.5 8 12l6.5 6.5" size={16} />
+          <span>Übersicht</span>
+        </button>
+        <div className="viewer-title" data-tauri-drag-region>
+          <strong>{title.date}</strong>
+          <span className="ellipsis" title={entry.name}>{title.time} · {entry.name}</span>
+        </div>
+        <span className="vsep" aria-hidden="true" />
+        <button type="button" className={selected ? "vbtn vcheck on" : "vbtn vcheck"} onClick={p.onToggleSelect}
+          aria-pressed={selected} aria-label={selected ? "Abwählen" : "Auswählen"}
+          title={selected ? "Abwählen (X)" : "Auswählen (X)"}>
+          <Check state={selected ? "on" : "off"} />
+        </button>
+        {entry.motion && entry.kind !== "video" && (
+          <div className="vseg" role="radiogroup" aria-label="Motion-Foto">
+            <button type="button" role="radio" aria-checked={!motion} className={motion ? undefined : "on"}
+              onClick={() => setMotion(false)} title="Standbild (M)">Foto</button>
+            <button type="button" role="radio" aria-checked={motion} className={motion ? "on" : undefined}
+              onClick={() => setMotion(true)} title="Bewegung abspielen (M)">Bewegung</button>
+          </div>
+        )}
+        {HDR_TOGGLE_SUPPORTED && (
+          <button type="button" className={hdr ? "vbtn vhdr active" : "vbtn vhdr"} onClick={() => setHdr((h) => !h)}
+            aria-pressed={hdr} aria-label="HDR"
+            title={hdr ? "HDR aus: Helligkeit wie der Rest der App (H)" : "HDR an: volle Helligkeit bei HDR-Fotos und -Videos (H)"}>
+            HDR
+          </button>
+        )}
+        <button type="button" className="vbtn" onClick={p.onCopy} disabled={actionsDisabled}
+          aria-label="Kopieren" title="Kopieren – in einen neuen Ordner exportieren">
+          <Icon d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14" size={18} />
+        </button>
+        <button type="button" className="vbtn" onClick={p.onTrash} disabled={actionsDisabled}
+          aria-label="In den Papierkorb" title="In den Papierkorb (Entf)">
+          <Icon d="M4.5 7h15M10 4h4M6.5 7l.9 12.1a1.5 1.5 0 0 0 1.5 1.4h6.2a1.5 1.5 0 0 0 1.5-1.4L17.5 7M10 10.5v6.5M14 10.5v6.5" size={18} />
+        </button>
+        <button type="button" className={infoOpen ? "vbtn active" : "vbtn"} onClick={() => setInfoOpen((o) => !o)}
+          aria-pressed={infoOpen} aria-label="Info" title={infoOpen ? "Info ausblenden (I)" : "Info einblenden (I)"}>
+          <IconInfo size={18} />
+        </button>
+        <div className="viewer-menu-wrap" ref={menuRef}>
+          <button type="button" className={menuOpen ? "vbtn active" : "vbtn"} onClick={() => setMenuOpen((o) => !o)}
+            aria-haspopup="menu" aria-expanded={menuOpen} aria-label="Weitere Optionen" title="Weitere Optionen">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <circle cx="5.5" cy="12" r="1.7" fill="currentColor" />
+              <circle cx="12" cy="12" r="1.7" fill="currentColor" />
+              <circle cx="18.5" cy="12" r="1.7" fill="currentColor" />
+            </svg>
+          </button>
+          {menuOpen && (
+            <div className="viewer-menu" role="menu">
+              <button type="button" role="menuitem" disabled={actionsDisabled} autoFocus
+                onClick={() => {
+                  setMenuOpen(false);
+                  p.onTake();
+                }}>
+                Übernehmen &amp; vom Handy löschen
+              </button>
+              <div className="viewer-menu-info" role="menuitem" aria-disabled="true">
+                <span className="muted">Im Ordner auf dem Handy:</span>
+                <span className="path">{entry.relDir}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </header>
+      <div className="viewer-body">
       <div className="viewer-stage">
         {entry.kind === "video"
           ? <VideoView key={entry.id} serial={serial} id={entry.id} thumb={thumb} videoRef={videoRef} />
@@ -233,73 +305,6 @@ export function Viewer(p: Props) {
           </button>
         </div>
 
-        <header className="viewer-top" onMouseEnter={() => setBarHover(true)} onMouseLeave={() => setBarHover(false)}>
-          <button type="button" className="vbtn" onClick={p.onClose}
-            aria-label="Zurück zur Übersicht" title="Zurück zur Übersicht (Esc)">
-            <Icon d="M19 12H5.5M11 5.5 4.5 12l6.5 6.5" />
-          </button>
-          <span className="spacer" />
-          <button type="button" className={selected ? "vbtn vcheck on" : "vbtn vcheck"} onClick={p.onToggleSelect}
-            aria-pressed={selected} aria-label={selected ? "Abwählen" : "Auswählen"}
-            title={selected ? "Abwählen (X)" : "Auswählen (X)"}>
-            <Check state={selected ? "on" : "off"} />
-          </button>
-          {entry.motion && entry.kind !== "video" && (
-            <button type="button" className={motion ? "vbtn vhdr active" : "vbtn vhdr"} onClick={() => setMotion((m) => !m)}
-              aria-pressed={motion} aria-label="Bewegung abspielen"
-              title={motion ? "Bewegung stoppen (M)" : "Bewegung abspielen (M)"}>
-              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-                <circle cx="12" cy="12" r="3.2" fill="currentColor" />
-                <circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeDasharray="2.4 2.2" />
-              </svg>
-              <span>Bewegung</span>
-            </button>
-          )}
-          {HDR_TOGGLE_SUPPORTED && (
-            <button type="button" className={hdr ? "vbtn vhdr active" : "vbtn vhdr"} onClick={() => setHdr((h) => !h)}
-              aria-pressed={hdr} aria-label="HDR"
-              title={hdr ? "HDR aus: Helligkeit wie der Rest der App (H)" : "HDR an: volle Helligkeit bei HDR-Fotos und -Videos (H)"}>
-              HDR
-            </button>
-          )}
-          <button type="button" className={infoOpen ? "vbtn active" : "vbtn"} onClick={() => setInfoOpen((o) => !o)}
-            aria-pressed={infoOpen} aria-label="Info" title={infoOpen ? "Info ausblenden (I)" : "Info einblenden (I)"}>
-            <IconInfo />
-          </button>
-          <button type="button" className="vbtn" onClick={p.onCopy} disabled={actionsDisabled}
-            aria-label="Kopieren" title="Kopieren – in einen neuen Ordner exportieren">
-            <Icon d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14" />
-          </button>
-          <button type="button" className="vbtn" onClick={p.onTrash} disabled={actionsDisabled}
-            aria-label="In den Papierkorb" title="In den Papierkorb (Entf)">
-            <Icon d="M4.5 7h15M10 4h4M6.5 7l.9 12.1a1.5 1.5 0 0 0 1.5 1.4h6.2a1.5 1.5 0 0 0 1.5-1.4L17.5 7M10 10.5v6.5M14 10.5v6.5" />
-          </button>
-          <div className="viewer-menu-wrap" ref={menuRef}>
-            <button type="button" className={menuOpen ? "vbtn active" : "vbtn"} onClick={() => setMenuOpen((o) => !o)}
-              aria-haspopup="menu" aria-expanded={menuOpen} aria-label="Weitere Optionen" title="Weitere Optionen">
-              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                <circle cx="12" cy="5.5" r="1.7" fill="currentColor" />
-                <circle cx="12" cy="12" r="1.7" fill="currentColor" />
-                <circle cx="12" cy="18.5" r="1.7" fill="currentColor" />
-              </svg>
-            </button>
-            {menuOpen && (
-              <div className="viewer-menu" role="menu">
-                <button type="button" role="menuitem" disabled={actionsDisabled} autoFocus
-                  onClick={() => {
-                    setMenuOpen(false);
-                    p.onTake();
-                  }}>
-                  Übernehmen &amp; vom Handy löschen
-                </button>
-                <div className="viewer-menu-info" role="menuitem" aria-disabled="true">
-                  <span className="muted">Im Ordner auf dem Handy:</span>
-                  <span className="path">{entry.relDir}</span>
-                </div>
-              </div>
-            )}
-          </div>
-        </header>
       </div>
 
       <aside className={infoOpen ? "viewer-info open" : "viewer-info"} aria-label="Info" inert={!infoOpen}>
@@ -314,6 +319,7 @@ export function Viewer(p: Props) {
           <MetaPanel serial={serial} entry={entry} exported={p.exported} exportDir={p.exportDir} />
         </div>
       </aside>
+      </div>
     </div>
   );
 }
